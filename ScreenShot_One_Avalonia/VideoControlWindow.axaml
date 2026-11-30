@@ -175,7 +175,7 @@
 					<material:MaterialIcon Kind="CursorDefaultClickOutline"/>
 				</Panel></Border>
 </ToggleButton>
-				<ToggleButton Name="TglAudio" Classes="opt" IsChecked="True" ToolTip.Tip="{DynamicResource Video_SystemAudioTip}">
+				<ToggleButton Name="TglAudio" Classes="opt" IsChecked="False" ToolTip.Tip="{DynamicResource Video_SystemAudioTip}">
 <Border Classes="face"><Panel HorizontalAlignment="Center" VerticalAlignment="Center">
 					<material:MaterialIcon Kind="VolumeHigh"/>
 				</Panel></Border>

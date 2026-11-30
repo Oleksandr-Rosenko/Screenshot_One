@@ -227,13 +227,13 @@ namespace ScreenShot_One_Avalonia.Tests
         [Fact]
         public void EditorWindow_Code_EnsuresPencilAndHighlighterReassignPointsCollection()
         {
-            string editorPath = GetSourceFilePath("EditorWindow.axaml.cs");
-            Assert.True(File.Exists(editorPath), $"File should exist at {editorPath}");
-            string code = File.ReadAllText(editorPath);
+            string toolsPath = GetSourceFilePath("ShapeTools.cs");
+            Assert.True(File.Exists(toolsPath), $"File should exist at {toolsPath}");
+            string code = File.ReadAllText(toolsPath);
 
-            // Verify that the code assigns a new AvaloniaList on point addition so Avalonia invalidates geometry
-            Assert.Contains("_currentPencilPolyline.Points = new Avalonia.Collections.AvaloniaList<Point>(_pencilPoints);", code);
-            Assert.Contains("_currentPencilPolyline.InvalidateVisual();", code);
+            // Verify that FreehandTool assigns a new AvaloniaList on point addition so Avalonia invalidates geometry
+            Assert.Contains("_polyline.Points = new AvaloniaList<Point>(_points);", code);
+            Assert.Contains("_polyline.InvalidateVisual();", code);
         }
 
         [Fact]

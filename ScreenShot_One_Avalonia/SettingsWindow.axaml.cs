@@ -4,6 +4,7 @@ using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Win32.Input;
 using System;
+using System.Linq;
 // using System.Windows.Forms; (removed for cross-platform)
 using SukiUI.Controls;
 using Velopack;
@@ -45,6 +46,14 @@ namespace ScreenShot_One_Avalonia
                 MacPermissions.Changed += RefreshPermissions;
                 Loc.LanguageChanged += RefreshPermissions;
                 Closed += (_, _) => { MacPermissions.Changed -= RefreshPermissions; Loc.LanguageChanged -= RefreshPermissions; };
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                WindowsOcrSection.IsVisible = true;
+                RefreshWindowsOcrStatus();
+                Activated += (_, _) => RefreshWindowsOcrStatus();
+                Loc.LanguageChanged += RefreshWindowsOcrStatus;
+                Closed += (_, _) => Loc.LanguageChanged -= RefreshWindowsOcrStatus;
             }
         }
 
@@ -103,6 +112,56 @@ namespace ScreenShot_One_Avalonia
         }
 
         private void BtnPermRestart_Click(object? sender, RoutedEventArgs e) => MacPermissions.Restart();
+
+        private void RefreshWindowsOcrStatus()
+        {
+            try
+            {
+                var langs = OcrService.GetAvailableWindowsLanguages();
+                bool hasUk = langs.Any(l => l.Tag.StartsWith("uk", StringComparison.OrdinalIgnoreCase));
+
+                if (langs.Count == 0)
+                {
+                    DotWinOcr.Fill = AppTheme.Brush(this, "DangerBrush", Avalonia.Media.Brushes.IndianRed);
+                    TxtWinOcrStatus.Text = Loc.T("Settings_OcrNone");
+                    TxtWinOcrLanguages.Text = Loc.T("Settings_OcrNoneHint");
+                }
+                else
+                {
+                    DotWinOcr.Fill = AppTheme.Brush(this, hasUk ? "AccentBrush" : "MutedTextBrush", Avalonia.Media.Brushes.Gray);
+                    TxtWinOcrStatus.Text = hasUk ? Loc.T("Settings_OcrReadyUk") : Loc.T("Settings_OcrMissingUk");
+                    TxtWinOcrLanguages.Text = Loc.F("Settings_OcrInstalledList", string.Join(", ", langs.Select(l => l.DisplayName)));
+                }
+
+                BtnInstallUkOcr.IsVisible = !hasUk;
+            }
+            catch (Exception ex) { AppLog.Warn(ex); }
+        }
+
+        private async void BtnInstallUkOcr_Click(object? sender, RoutedEventArgs e)
+        {
+            BtnInstallUkOcr.IsEnabled = false;
+            try
+            {
+                TxtWinOcrStatus.Text = Loc.T("Settings_OcrInstallingUk");
+                bool ok = await OcrService.InstallUkrainianOcrPackAsync();
+                RefreshWindowsOcrStatus();
+                if (ok && OcrService.HasUkrainianOcr())
+                {
+                    ToastWindow.ShowMessage(Loc.T("Settings_OcrInstalledUkToast"));
+                }
+                else if (!OcrService.HasUkrainianOcr())
+                {
+                    ToastWindow.ShowMessage(Loc.T("Settings_OcrInstallManualHint"), 6000);
+                }
+            }
+            finally
+            {
+                BtnInstallUkOcr.IsEnabled = true;
+            }
+        }
+
+        private void BtnOpenWinLang_Click(object? sender, RoutedEventArgs e) => OcrService.OpenWindowsLanguageSettings();
 
         private void UpdateVersionText()
         {

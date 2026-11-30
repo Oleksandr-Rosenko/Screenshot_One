@@ -49,6 +49,8 @@ namespace ScreenShot_One_Avalonia
 
             LoadMonitors();
 
+            TglClicks.IsChecked = SettingsManager.Current.ShowMouseClicks;
+            TglAudio.IsChecked = SettingsManager.Current.RecordSystemAudio;
             TglMic.IsChecked = SettingsManager.Current.RecordMicrophone;
             TglKeys.IsChecked = SettingsManager.Current.ShowKeystrokes;
 
@@ -297,10 +299,15 @@ namespace ScreenShot_One_Avalonia
             BtnRecordToggle.IsEnabled = false;
             try
             {
-                // Запам'ятовуємо вибір мікрофона й показу клавіш для наступних записів
+                // Запам'ятовуємо вибір кліків, системного звуку, мікрофона й показу клавіш для наступних записів
                 bool showKeys = TglKeys.IsChecked == true;
-                if (SettingsManager.Current.RecordMicrophone != recordMic || SettingsManager.Current.ShowKeystrokes != showKeys)
+                if (SettingsManager.Current.ShowMouseClicks != showClicks
+                    || SettingsManager.Current.RecordSystemAudio != recordAudio
+                    || SettingsManager.Current.RecordMicrophone != recordMic
+                    || SettingsManager.Current.ShowKeystrokes != showKeys)
                 {
+                    SettingsManager.Current.ShowMouseClicks = showClicks;
+                    SettingsManager.Current.RecordSystemAudio = recordAudio;
                     SettingsManager.Current.RecordMicrophone = recordMic;
                     SettingsManager.Current.ShowKeystrokes = showKeys;
                     try { SettingsManager.Save(); } catch (Exception ex) { AppLog.Warn(ex); }

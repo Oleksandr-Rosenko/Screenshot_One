@@ -239,7 +239,16 @@ namespace ScreenShot_One_Avalonia
                     IsThrottlingDisabled = true,
                     IsMp4FastStartEnabled = false
                 },
-                MouseOptions = new MouseOptions { IsMousePointerEnabled = true, IsMouseClicksDetected = showClicks },
+                MouseOptions = new MouseOptions
+                {
+                    IsMousePointerEnabled = true,
+                    IsMouseClicksDetected = showClicks,
+                    MouseClickDetectionMode = MouseDetectionMode.Hook,
+                    MouseLeftClickDetectionColor = "#FFD60A",
+                    MouseRightClickDetectionColor = "#38BDF8",
+                    MouseClickDetectionRadius = 30,
+                    MouseClickDetectionDuration = 200
+                },
 
                 AudioOptions = new AudioOptions
                 {

@@ -42,6 +42,17 @@ namespace ScreenShot_One_Avalonia
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
 
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(Win32Point pt, uint dwFlags);
+
+        public static IntPtr GetMonitorHandleFromPoint(PixelPoint point)
+        {
+            try { return MonitorFromPoint(new Win32Point { X = point.X, Y = point.Y }, MONITOR_DEFAULTTONEAREST); }
+            catch { return IntPtr.Zero; }
+        }
+
         /// <summary>
         /// Повертає системну назву монітора (на кшталт \\.\DISPLAY1) — ту саму, що дає ScreenRecorderLib.
         /// </summary>
@@ -141,11 +152,45 @@ namespace ScreenShot_One_Avalonia
             return screens?.Primary ?? screens?.All.FirstOrDefault();
         }
 
-        public static Screen? GetScreenFromPoint(PixelPoint point)
+        public static Screen? GetScreenFromPoint(PixelPoint point, Screens? screensOverride = null)
         {
-            var screens = GetScreens();
-            if (screens == null) return null;
-            return screens.ScreenFromPoint(point) ?? screens.Primary ?? screens.All.FirstOrDefault();
+            var screens = screensOverride ?? GetScreens();
+            if (screens == null || screens.All.Count == 0) return null;
+
+            // Windows: MonitorFromPoint — авторитетний Win32 API (не помиляється на межах і при різному DPI моніторів)
+            if (OperatingSystem.IsWindows())
+            {
+                var hMonitor = NativeWin32.GetMonitorHandleFromPoint(point);
+                if (hMonitor != IntPtr.Zero)
+                {
+                    foreach (var s in screens.All)
+                    {
+                        if (s.TryGetPlatformHandle()?.Handle == hMonitor)
+                            return s;
+                    }
+                }
+            }
+
+            var exact = screens.ScreenFromPoint(point);
+            if (exact != null) return exact;
+
+            // Запасний пошук: найближчий екран (якщо курсор на правій/нижній межі монітора)
+            Screen? nearest = null;
+            long bestDistSq = long.MaxValue;
+            foreach (var s in screens.All)
+            {
+                var b = s.Bounds;
+                long dx = point.X < b.X ? b.X - point.X : (point.X >= b.Right ? point.X - b.Right + 1 : 0);
+                long dy = point.Y < b.Y ? b.Y - point.Y : (point.Y >= b.Bottom ? point.Y - b.Bottom + 1 : 0);
+                long distSq = dx * dx + dy * dy;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    nearest = s;
+                }
+            }
+
+            return nearest ?? screens.Primary ?? screens.All.FirstOrDefault();
         }
 
         public static PixelRect GetVirtualScreenBounds()

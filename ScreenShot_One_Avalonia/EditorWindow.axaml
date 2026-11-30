@@ -179,6 +179,12 @@
 								<TextBlock Grid.Column="2" Classes="shortcut" Text="S"/>
 								</Grid>
 							</Button>
+							<Button Name="BtnSmartRedact" Classes="Basic menuitem" Click="BtnSmartRedact_Click">
+								<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+									<material:MaterialIcon Kind="ShieldLockOutline"/>
+									<TextBlock Grid.Column="1" Text="{DynamicResource Editor_SmartRedact}" VerticalAlignment="Center"/>
+								</Grid>
+							</Button>
 								</StackPanel>
 							</Border>
 							</Flyout>

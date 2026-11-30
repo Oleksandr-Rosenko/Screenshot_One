@@ -387,6 +387,23 @@ namespace ScreenShot_One_Avalonia
             ["Upload_PublicText"] = new[] { "Завантажений файл буде доступний УСІМ, хто має посилання (Google Drive — «усі, хто має посилання»; catbox.moe — повністю публічний хостинг).\n\nНе завантажуйте скріншоти з паролями, особистими чи робочими даними.\n\nПродовжити? (Це попередження більше не показуватиметься.)", "The uploaded file will be available to ANYONE with the link (Google Drive — “anyone with the link”; catbox.moe — fully public hosting).\n\nDo not upload screenshots with passwords, personal or work data.\n\nContinue? (This warning will not be shown again.)", "Загруженный файл будет доступен ВСЕМ, у кого есть ссылка (Google Drive — «все, у кого есть ссылка»; catbox.moe — полностью публичный хостинг).\n\nНе загружайте скриншоты с паролями, личными или рабочими данными.\n\nПродолжить? (Это предупреждение больше не будет показываться.)" },
             ["Crash_Title"] = new[] { "Програма завершилась аварійно", "The app crashed", "Программа аварийно завершилась" },
             ["Crash_Text"] = new[] { "Минулого разу Shot One аварійно завершився:\n\n{0}\n\nВідкрити папку з журналом (app.log), щоб надіслати його розробнику?", "Last time Shot One crashed:\n\n{0}\n\nOpen the log folder (app.log) to send it to the developer?", "В прошлый раз Shot One аварийно завершился:\n\n{0}\n\nОткрыть папку с журналом (app.log), чтобы отправить его разработчику?" },
+            ["Settings_OcrSection"] = new[] { "Розпізнавання тексту (Windows OCR)", "Text recognition (Windows OCR)", "Распознавание текста (Windows OCR)" },
+            ["Settings_OcrLanguages"] = new[] { "Мовні пакети OCR", "OCR language packs", "Языковые пакеты OCR" },
+            ["Settings_OcrInstallUk"] = new[] { "Встановити український OCR", "Install Ukrainian OCR", "Установить украинский OCR" },
+            ["Settings_OcrOpenSettings"] = new[] { "Мови Windows", "Windows languages", "Языки Windows" },
+            ["Settings_OcrNone"] = new[] { "Мовні пакети OCR не встановлено", "No OCR language packs installed", "Языковые пакеты OCR не установлены" },
+            ["Settings_OcrNoneHint"] = new[] { "Додайте український або англійський пакет у «Мови Windows», щоб працювало розпізнавання тексту.", "Add Ukrainian or English in “Windows languages” to enable text recognition.", "Добавьте украинский или английский пакет в «Языки Windows» для распознавания текста." },
+            ["Settings_OcrReadyUk"] = new[] { "Український OCR встановлено", "Ukrainian OCR installed", "Украинский OCR установлен" },
+            ["Settings_OcrMissingUk"] = new[] { "Український OCR не встановлено", "Ukrainian OCR not installed", "Украинский OCR не установлен" },
+            ["Settings_OcrInstalledList"] = new[] { "Доступні мови: {0}", "Available languages: {0}", "Доступные языки: {0}" },
+            ["Settings_OcrInstallingUk"] = new[] { "Встановлення українського пакета OCR…", "Installing Ukrainian OCR pack…", "Установка украинского пакета OCR…" },
+            ["Settings_OcrInstalledUkToast"] = new[] { "Український пакет OCR успішно встановлено!", "Ukrainian OCR pack installed!", "Украинский пакет OCR установлен!" },
+            ["Settings_OcrInstallManualHint"] = new[] { "Встановіть українську мову вручну через «Мови Windows» → «Додати мову».", "Install Ukrainian manually via “Windows languages” → “Add a language”.", "Установите украинский язык вручную через «Языки Windows» → «Добавить язык»." },
+            ["Editor_SmartRedact"] = new[] { "Приховати чутливі дані", "Auto-blur sensitive data", "Скрыть чувствительные данные" },
+            ["Editor_SmartRedactScanning"] = new[] { "Шукаю чутливі дані (картки, пошту, паролі)…", "Scanning for sensitive data (cards, emails, passwords)…", "Ищу чувствительные данные (карты, почту, пароли)…" },
+            ["Editor_SmartRedactNone"] = new[] { "Чутливих даних на знімку не знайдено", "No sensitive data found on the screenshot", "Чувствительных данных на снимке не найдено" },
+            ["Editor_SmartRedactDone"] = new[] { "Приховано чутливих фрагментів: {0} (Ctrl+Z — скасувати)", "Blurred {0} sensitive item(s) (Ctrl+Z to undo)", "Скрыто чувствительных фрагментов: {0} (Ctrl+Z — отменить)" },
+            ["Editor_SmartRedactError"] = new[] { "Помилка пошуку чутливих даних: {0}", "Failed to scan sensitive data: {0}", "Ошибка поиска чувствительных данных: {0}" },
         };
     }
 }

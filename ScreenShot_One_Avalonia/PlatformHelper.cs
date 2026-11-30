@@ -17,6 +17,13 @@ namespace ScreenShot_One_Avalonia
         [DllImport("user32.dll")]
         private static extern uint SetWindowDisplayAffinity(IntPtr hwnd, uint dwAffinity);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        private const uint SWP_SHOWWINDOW = 0x0040;
+
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_LAYERED = 0x00080000;
@@ -76,10 +83,11 @@ namespace ScreenShot_One_Avalonia
         /// </summary>
         public static void SetupScreenOverlay(Window window, PixelRect bounds, double scaling)
         {
+            if (scaling <= 0) scaling = 1.0;
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
             window.Position = new PixelPoint(bounds.X, bounds.Y);
             if (OperatingSystem.IsMacOS())
             {
-                if (scaling <= 0) scaling = 1.0;
                 window.WindowState = WindowState.Normal;
                 window.CanResize = false;
                 window.Width = bounds.Width / scaling;
@@ -96,7 +104,23 @@ namespace ScreenShot_One_Avalonia
             }
             else
             {
+                window.Width = bounds.Width / scaling;
+                window.Height = bounds.Height / scaling;
                 window.WindowState = WindowState.FullScreen;
+                window.Opened += (_, _) =>
+                {
+                    if (!OperatingSystem.IsWindows()) return;
+                    try
+                    {
+                        var hwnd = window.TryGetPlatformHandle()?.Handle;
+                        if (hwnd.HasValue && hwnd.Value != IntPtr.Zero)
+                        {
+                            // Гарантуємо потрапляння рівно на потрібний монітор при різному DPI моніторів
+                            SetWindowPos(hwnd.Value, HWND_TOPMOST, bounds.X, bounds.Y, bounds.Width, bounds.Height, SWP_SHOWWINDOW);
+                        }
+                    }
+                    catch (Exception ex) { AppLog.Warn(ex); }
+                };
             }
         }
     }

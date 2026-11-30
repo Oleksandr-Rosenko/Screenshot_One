@@ -67,7 +67,7 @@ namespace ScreenShot_One_Avalonia
             try
             {
                 var mousePos = ScreenService.GetCursorPosition();
-                var currentScreen = this.Screens.ScreenFromPoint(mousePos) ?? this.Screens.Primary ?? this.Screens.All.FirstOrDefault();
+                var currentScreen = ScreenService.GetScreenFromPoint(mousePos, this.Screens) ?? this.Screens.Primary ?? this.Screens.All.FirstOrDefault();
                 _currentScreenBounds = currentScreen?.Bounds ?? new PixelRect(0, 0, 1920, 1080);
                 _currentScaling = currentScreen?.Scaling ?? 1.0;
 

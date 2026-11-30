@@ -61,8 +61,10 @@ namespace ScreenShot_One_Avalonia
         /// <summary>Автотеги в історії (3.2.0): за програмою, вікном і текстом на знімку.</summary>
         public bool AutoTags { get; set; } = true;
 
-        // Запам'ятований вибір «записувати мікрофон» у панелі запису відео
+        // Запам'ятований вибір звуку, мікрофона й кліків миші у панелі запису відео (звук за замовчуванням вимкнений)
+        public bool RecordSystemAudio { get; set; } = false;
         public bool RecordMicrophone { get; set; } = false;
+        public bool ShowMouseClicks { get; set; } = true;
 
         // Версія схеми налаштувань — для разових міграцій (див. SettingsManager.Migrate)
         public int SettingsVersion { get; set; } = 0;

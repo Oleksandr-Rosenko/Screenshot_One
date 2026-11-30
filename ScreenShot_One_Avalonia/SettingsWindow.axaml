@@ -142,6 +142,28 @@
 			</Border>
 		</StackPanel>
 
+		<!-- Розпізнавання тексту Windows OCR (лише на Windows): список мов і встановлення українського пакета -->
+		<StackPanel Name="WindowsOcrSection" IsVisible="False">
+			<TextBlock Classes="sectionTitle" Text="{DynamicResource Settings_OcrSection}"/>
+			<Border Classes="section">
+				<StackPanel>
+					<Grid Classes="row" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+						<StackPanel VerticalAlignment="Center" Spacing="2" Margin="0,8">
+							<StackPanel Orientation="Horizontal" Spacing="6">
+								<Ellipse Name="DotWinOcr" Width="8" Height="8" VerticalAlignment="Center"/>
+								<TextBlock Name="TxtWinOcrStatus" Classes="label" Text="{DynamicResource Settings_OcrLanguages}"/>
+							</StackPanel>
+							<TextBlock Name="TxtWinOcrLanguages" Classes="hint" Text=""/>
+						</StackPanel>
+						<StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+							<Button Name="BtnInstallUkOcr" Classes="Flat" Content="{DynamicResource Settings_OcrInstallUk}" Click="BtnInstallUkOcr_Click" IsVisible="False"/>
+							<Button Name="BtnOpenWinLang" Content="{DynamicResource Settings_OcrOpenSettings}" Click="BtnOpenWinLang_Click"/>
+						</StackPanel>
+					</Grid>
+				</StackPanel>
+			</Border>
+		</StackPanel>
+
 		<!-- Знімки та файли -->
 		<StackPanel>
 			<TextBlock Classes="sectionTitle" Text="{DynamicResource Settings_Capture}"/>

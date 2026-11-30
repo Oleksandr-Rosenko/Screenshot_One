@@ -35,45 +35,38 @@ namespace ScreenShot_One_Avalonia
         private DrawingTool _activeTool = DrawingTool.None;
         private IBrush _currentBrush = Brushes.Red;
         private int _stampCounter = 1;
-        private Point _rectStartPoint;
 
-        private Rectangle? _currentRect;
-
-        // ---- 2.6.0: нові інструменти ----
+        // Поліморфні інструменти малювання (IShapeTool — див. ShapeTools.cs)
         private double _strokeWidth = 3; // товщина ліній (селектор «Товщина»)
-        private Ellipse? _currentEllipse;
-        private bool _isDrawingEllipse;
-        private Polyline? _currentLine;
-        private bool _isDrawingLine;
-        private Point _lineStartPoint;
-        private bool _isDrawingPixelate;
-        private bool _isDrawingSpotlight;
         private Rect _dragStartHole;
+        private readonly Dictionary<DrawingTool, IShapeTool> _shapeTools = new()
+        {
+            [DrawingTool.Stamp] = new StampTool(),
+            [DrawingTool.Rectangle] = new RectangleTool(),
+            [DrawingTool.Ellipse] = new EllipseTool(),
+            [DrawingTool.Line] = new LineTool(),
+            [DrawingTool.Arrow] = new ArrowTool(),
+            [DrawingTool.Connector] = new ConnectorTool(),
+            [DrawingTool.Pencil] = new FreehandTool(isHighlighter: false),
+            [DrawingTool.Highlighter] = new FreehandTool(isHighlighter: true),
+            [DrawingTool.Blur] = new RegionEffectTool(RegionEffectTool.Kind.Blur),
+            [DrawingTool.Pixelate] = new RegionEffectTool(RegionEffectTool.Kind.Pixelate),
+            [DrawingTool.Spotlight] = new RegionEffectTool(RegionEffectTool.Kind.Spotlight),
+        };
+        private IShapeTool? _activeShapeTool;
+        private ShapeToolContext? _shapeToolContext;
 
-        private bool _isDrawingRect = false;
-
-        private Polyline? _currentArrow;
-
-        private bool _isDrawingArrow = false;
-
-        private Point _arrowStartPoint;
-
-        private Polyline? _currentPencilPolyline;
-        private readonly List<Point> _pencilPoints = new();
-
-        private bool _isDrawingPencil = false;
-
-        private bool _isDrawingBlur = false;
-
-        private bool _isDrawingConnector = false;
-
-        private Point _connectorStartPoint;
-
-        private Canvas? _currentConnectorCanvas;
-
-        private Line? _currentConnectorLine;
-        private Ellipse? _currentConnectorStartDot;
-        private Ellipse? _currentConnectorEndDot;
+        private ShapeToolContext ToolContext => _shapeToolContext ??= new ShapeToolContext
+        {
+            Canvas = DrawingCanvas,
+            GetBrush = GetFreshBrush,
+            GetStrokeWidth = () => _strokeWidth,
+            CommitShape = ctrl => PushAction(new AddShapeAction(ctrl)),
+            ApplyBlur = r => ApplyBlurToRegion(r.X, r.Y, r.Width, r.Height),
+            ApplyPixelate = r => ApplyPixelateToRegion(r.X, r.Y, r.Width, r.Height),
+            AddSpotlight = AddSpotlight,
+            CreateStamp = () => CreateStampGroup(GetFreshBrush(), _stampCounter++),
+        };
 
         private bool _isDrawingCropRect = false;
         private Point _cropStart;
@@ -763,6 +756,23 @@ namespace ScreenShot_One_Avalonia
             }
         }
 
+        private class BatchAddShapesAction : IEditorAction
+        {
+            private readonly List<Control> _shapes;
+            public BatchAddShapesAction(List<Control> shapes) => _shapes = shapes;
+            public void Undo(Canvas canvas)
+            {
+                foreach (var s in _shapes) canvas.Children.Remove(s);
+            }
+            public void Redo(Canvas canvas)
+            {
+                foreach (var s in _shapes)
+                {
+                    if (!canvas.Children.Contains(s)) canvas.Children.Add(s);
+                }
+            }
+        }
+
         private class RemoveShapeAction : IEditorAction
         {
             private readonly Control _shape;
@@ -867,27 +877,97 @@ namespace ScreenShot_One_Avalonia
             }
         }
 
-        private void ApplyBlurToRegion(double x, double y, double width, double height)
+        private Control? CreateBlurControl(Bitmap sourceCanvas, double x, double y, double width, double height)
         {
             int ix = (int)Math.Max(0, x); int iy = (int)Math.Max(0, y);
             int iw = (int)Math.Min(DrawingCanvas.Width - ix, width); int ih = (int)Math.Min(DrawingCanvas.Height - iy, height);
-            if (iw <= 0 || ih <= 0) return;
+            if (iw <= 0 || ih <= 0) return null;
 
-            // Раніше CroppedBitmap тримав живим повнорозмірний рендер усього полотна — на КОЖНУ область розмиття.
-            // Тепер копіюємо лише потрібний фрагмент, а повний рендер одразу звільняємо.
-            Bitmap? cropped;
-            using (var rtb = CreateCanvasBitmap())
-            {
-                cropped = BitmapPixels.Crop(rtb, new PixelRect(ix, iy, iw, ih));
-            }
-            if (cropped == null) return;
+            Bitmap? cropped = BitmapPixels.Crop(sourceCanvas, new PixelRect(ix, iy, iw, ih));
+            if (cropped == null) return null;
 
             var blurImg = new Image { Source = cropped, Width = iw, Height = ih, Stretch = Stretch.Fill, Effect = new BlurEffect { Radius = 18 } };
             var container = new Border { Width = iw, Height = ih, Child = blurImg, ClipToBounds = true, Tag = ShapeType.Blur };
-
             Canvas.SetLeft(container, ix); Canvas.SetTop(container, iy);
+            return container;
+        }
+
+        private void ApplyBlurToRegion(double x, double y, double width, double height)
+        {
+            Control? container;
+            using (var rtb = CreateCanvasBitmap())
+            {
+                container = CreateBlurControl(rtb, x, y, width, height);
+            }
+            if (container == null) return;
+
             DrawingCanvas.Children.Add(container);
             PushAction(new AddShapeAction(container));
+        }
+
+        private bool _smartRedactBusy;
+
+        private async void BtnSmartRedact_Click(object? sender, RoutedEventArgs e)
+        {
+            BtnHideGroupMore.Flyout?.Hide();
+            if (_smartRedactBusy) return;
+            _smartRedactBusy = true;
+            ToastWindow? toast = null;
+            Bitmap? cpuCopy = null;
+            try
+            {
+                toast = ToastWindow.ShowMessage(Loc.T("Editor_SmartRedactScanning"), 15000);
+                using (var rtb = CreateCanvasBitmap())
+                {
+                    cpuCopy = BitmapPixels.Crop(rtb, new PixelRect(0, 0, rtb.PixelSize.Width, rtb.PixelSize.Height));
+                }
+                if (cpuCopy == null) return;
+
+                var words = await Task.Run(() => OcrService.RecognizeWordsAsync(cpuCopy));
+                var regions = SmartRedactor.FindSensitiveRegions(words);
+
+                toast?.Close();
+                toast = null;
+
+                if (regions.Count == 0)
+                {
+                    ToastWindow.ShowMessage(Loc.T("Editor_SmartRedactNone"));
+                    return;
+                }
+
+                var added = new List<Control>();
+                foreach (var r in regions)
+                {
+                    var ctrl = CreateBlurControl(cpuCopy, r.X, r.Y, r.Width, r.Height);
+                    if (ctrl != null)
+                    {
+                        DrawingCanvas.Children.Add(ctrl);
+                        added.Add(ctrl);
+                    }
+                }
+
+                if (added.Count > 0)
+                {
+                    PushAction(new BatchAddShapesAction(added));
+                    ToastWindow.ShowMessage(Loc.F("Editor_SmartRedactDone", added.Count));
+                }
+            }
+            catch (OcrUnavailableException ex)
+            {
+                toast?.Close();
+                ToastWindow.ShowMessage(ex.Message, 5000);
+            }
+            catch (Exception ex)
+            {
+                toast?.Close();
+                AppLog.Error(ex, "Розумне замилювання");
+                ToastWindow.ShowMessage(Loc.F("Editor_SmartRedactError", ex.Message), 5000);
+            }
+            finally
+            {
+                cpuCopy?.Dispose();
+                _smartRedactBusy = false;
+            }
         }
 
         private void CreateTextBlock(double x, double y, string content, double size, IBrush brush)
@@ -993,155 +1073,14 @@ namespace ScreenShot_One_Avalonia
 
                 }
 
-                else if (_activeTool == DrawingTool.Stamp)
-
+                else if (_shapeTools.TryGetValue(_activeTool, out var shapeTool))
                 {
-
-                    var group = CreateStampGroup(GetFreshBrush(), _stampCounter);
-
-                    double halfW = group.Width > 0 ? group.Width / 2.0 : 14.0;
-                    double halfH = group.Height > 0 ? group.Height / 2.0 : 14.0;
-                    Canvas.SetLeft(group, pos.X - halfW); Canvas.SetTop(group, pos.Y - halfH);
-
-                    DrawingCanvas.Children.Add(group); _stampCounter++;
-
-                    PushAction(new AddShapeAction(group));
-
-                }
-
-                else if (_activeTool == DrawingTool.Rectangle)
-
-                {
-
-                    _isDrawingRect = true; _rectStartPoint = pos;
-                    _currentRect = new Rectangle { Stroke = GetFreshBrush(), StrokeThickness = _strokeWidth, Fill = Brushes.Transparent, Width = 1, Height = 1 };
-                    Canvas.SetLeft(_currentRect, pos.X); Canvas.SetTop(_currentRect, pos.Y);
-                    DrawingCanvas.Children.Add(_currentRect);
-                    _activePointer = e.Pointer; _activePointer.Capture(DrawingCanvas);
-                }
-                else if (_activeTool == DrawingTool.Arrow)
-                {
-                    _isDrawingArrow = true; _arrowStartPoint = pos;
-                    _currentArrow = new Polyline { Stroke = GetFreshBrush(), StrokeThickness = _strokeWidth, StrokeJoin = PenLineJoin.Round, StrokeLineCap = PenLineCap.Round };
-
-                    var pts = new Avalonia.Collections.AvaloniaList<Point>();
-                    pts.Add(_arrowStartPoint);
-                    _currentArrow.Points = pts;
-
-                    DrawingCanvas.Children.Add(_currentArrow);
-                    _activePointer = e.Pointer; _activePointer.Capture(DrawingCanvas);
-                }
-                else if (_activeTool == DrawingTool.Connector)
-                {
-                    _isDrawingConnector = true;
-                    _connectorStartPoint = pos;
-
-                    _currentConnectorCanvas = new Canvas();
-
-                    _currentConnectorLine = new Line
+                    if (shapeTool.OnPointerPressed(ToolContext, pos, e.KeyModifiers))
                     {
-                        Stroke = GetFreshBrush(),
-                        StrokeThickness = _strokeWidth,
-                        StartPoint = _connectorStartPoint,
-                        EndPoint = pos
-                    };
-
-                    _currentConnectorStartDot = new Ellipse
-                    {
-                        Width = 12,
-                        Height = 12,
-                        Fill = GetFreshBrush(),
-                        Stroke = Brushes.White,
-                        StrokeThickness = 1.5
-                    };
-                    Canvas.SetLeft(_currentConnectorStartDot, _connectorStartPoint.X - 6);
-                    Canvas.SetTop(_currentConnectorStartDot, _connectorStartPoint.Y - 6);
-
-                    _currentConnectorEndDot = new Ellipse
-                    {
-                        Width = 12,
-                        Height = 12,
-                        Fill = GetFreshBrush(),
-                        Stroke = Brushes.White,
-                        StrokeThickness = 1.5
-                    };
-                    Canvas.SetLeft(_currentConnectorEndDot, pos.X - 6);
-                    Canvas.SetTop(_currentConnectorEndDot, pos.Y - 6);
-
-                    _currentConnectorCanvas.Children.Add(_currentConnectorLine);
-                    _currentConnectorCanvas.Children.Add(_currentConnectorStartDot);
-
-                    _currentConnectorCanvas.Children.Add(_currentConnectorEndDot);
-
-                    DrawingCanvas.Children.Add(_currentConnectorCanvas);
-
-                    _activePointer = e.Pointer;
-
-                    _activePointer.Capture(DrawingCanvas);
-
-                }
-
-                else if (_activeTool == DrawingTool.Pencil || _activeTool == DrawingTool.Highlighter)
-                {
-                    _isDrawingPencil = true;
-                    double th = _activeTool == DrawingTool.Highlighter ? 16 * _strokeWidth / 3.0 : _strokeWidth;
-                    _currentPencilPolyline = new Polyline
-                    {
-                        Stroke = GetFreshBrush(),
-                        StrokeThickness = th,
-                        StrokeJoin = PenLineJoin.Round,
-                        StrokeLineCap = PenLineCap.Round,
-                        Opacity = _activeTool == DrawingTool.Highlighter ? 0.4 : 1.0,
-                        Tag = _activeTool == DrawingTool.Highlighter ? ShapeType.Highlighter : ShapeType.Pencil
-                    };
-
-                    _pencilPoints.Clear();
-                    _pencilPoints.Add(pos);
-                    _currentPencilPolyline.Points = new Avalonia.Collections.AvaloniaList<Point>(_pencilPoints);
-
-                    DrawingCanvas.Children.Add(_currentPencilPolyline);
-                    _activePointer = e.Pointer; _activePointer.Capture(DrawingCanvas);
-                }
-                else if (_activeTool == DrawingTool.Ellipse)
-                {
-                    _isDrawingEllipse = true; _rectStartPoint = pos;
-                    _currentEllipse = new Ellipse { Stroke = GetFreshBrush(), StrokeThickness = _strokeWidth, Fill = Brushes.Transparent, Width = 1, Height = 1, Tag = ShapeType.Ellipse };
-                    Canvas.SetLeft(_currentEllipse, pos.X); Canvas.SetTop(_currentEllipse, pos.Y);
-                    DrawingCanvas.Children.Add(_currentEllipse);
-                    _activePointer = e.Pointer; _activePointer.Capture(DrawingCanvas);
-                }
-                else if (_activeTool == DrawingTool.Line)
-                {
-                    _isDrawingLine = true; _lineStartPoint = pos;
-                    _currentLine = new Polyline { Stroke = GetFreshBrush(), StrokeThickness = _strokeWidth, StrokeLineCap = PenLineCap.Round, Tag = ShapeType.Line };
-                    _currentLine.Points = new Avalonia.Collections.AvaloniaList<Point> { pos, pos };
-                    DrawingCanvas.Children.Add(_currentLine);
-                    _activePointer = e.Pointer; _activePointer.Capture(DrawingCanvas);
-                }
-                else if (_activeTool == DrawingTool.Pixelate || _activeTool == DrawingTool.Spotlight)
-                {
-                    _isDrawingPixelate = _activeTool == DrawingTool.Pixelate;
-                    _isDrawingSpotlight = _activeTool == DrawingTool.Spotlight;
-                    _rectStartPoint = pos;
-                    _currentRect = new Rectangle { Stroke = Brushes.DarkGray, StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 4, 2 }, StrokeThickness = 2, Fill = new SolidColorBrush(Color.FromArgb(50, 0, 0, 0)), Width = 1, Height = 1 };
-                    Canvas.SetLeft(_currentRect, pos.X); Canvas.SetTop(_currentRect, pos.Y);
-                    DrawingCanvas.Children.Add(_currentRect);
-                    _activePointer = e.Pointer; _activePointer.Capture(DrawingCanvas);
-                }
-                else if (_activeTool == DrawingTool.Blur)
-
-                {
-
-                    _isDrawingBlur = true; _rectStartPoint = pos;
-
-                    _currentRect = new Rectangle { Stroke = Brushes.DarkGray, StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 4, 2 }, StrokeThickness = 2, Fill = new SolidColorBrush(Color.FromArgb(50, 0, 0, 0)), Width = 1, Height = 1 };
-
-                    Canvas.SetLeft(_currentRect, pos.X); Canvas.SetTop(_currentRect, pos.Y);
-
-                    DrawingCanvas.Children.Add(_currentRect);
-
-                    _activePointer = e.Pointer; _activePointer.Capture(DrawingCanvas);
-
+                        _activeShapeTool = shapeTool;
+                        _activePointer = e.Pointer;
+                        _activePointer.Capture(DrawingCanvas);
+                    }
                 }
 
             }
@@ -1191,66 +1130,9 @@ namespace ScreenShot_One_Avalonia
                     return;
                 }
 
-                if (_isDrawingEllipse && _currentEllipse != null)
+                if (_activeShapeTool != null && _activeShapeTool.IsDrawing)
                 {
-                    double ex = Math.Min(pos.X, _rectStartPoint.X); double ey = Math.Min(pos.Y, _rectStartPoint.Y);
-                    _currentEllipse.Width = Math.Max(1, Math.Max(pos.X, _rectStartPoint.X) - ex);
-                    _currentEllipse.Height = Math.Max(1, Math.Max(pos.Y, _rectStartPoint.Y) - ey);
-                    Canvas.SetLeft(_currentEllipse, ex); Canvas.SetTop(_currentEllipse, ey);
-                }
-                else if (_isDrawingLine && _currentLine != null)
-                {
-                    // Shift — рівна лінія (кратна 45°)
-                    var end = (e.KeyModifiers & KeyModifiers.Shift) != 0 ? SnapTo45(_lineStartPoint, pos) : pos;
-                    _currentLine.Points = new Avalonia.Collections.AvaloniaList<Point> { _lineStartPoint, end };
-                    _currentLine.InvalidateMeasure(); _currentLine.InvalidateVisual();
-                }
-                else if ((_isDrawingRect || _isDrawingBlur || _isDrawingPixelate || _isDrawingSpotlight) && _currentRect != null)
-                {
-                    double x = Math.Min(pos.X, _rectStartPoint.X); double y = Math.Min(pos.Y, _rectStartPoint.Y);
-                    _currentRect.Width = Math.Max(1, Math.Max(pos.X, _rectStartPoint.X) - x); _currentRect.Height = Math.Max(1, Math.Max(pos.Y, _rectStartPoint.Y) - y);
-                    Canvas.SetLeft(_currentRect, x); Canvas.SetTop(_currentRect, y);
-                    _currentRect.InvalidateMeasure(); _currentRect.InvalidateVisual();
-                }
-                else if (_isDrawingArrow && _currentArrow != null)
-                {
-                    var pts = new Avalonia.Collections.AvaloniaList<Point>();
-                    pts.Add(_arrowStartPoint);
-                    pts.Add(pos);
-                    UpdateArrowHead(pts, _arrowStartPoint, pos);
-                    _currentArrow.Points = pts;
-                    _currentArrow.InvalidateMeasure(); _currentArrow.InvalidateVisual();
-                }
-                else if (_isDrawingConnector && _currentConnectorLine != null && _currentConnectorEndDot != null)
-                {
-                    _currentConnectorLine.EndPoint = pos;
-                    Canvas.SetLeft(_currentConnectorEndDot, pos.X - 6);
-                    Canvas.SetTop(_currentConnectorEndDot, pos.Y - 6);
-                    _currentConnectorLine.InvalidateMeasure();
-                    _currentConnectorLine.InvalidateVisual();
-                }
-                else if (_isDrawingPencil && _currentPencilPolyline != null)
-                {
-                    if (_pencilPoints.Count > 0)
-                    {
-                        var lastPt = _pencilPoints[^1];
-                        double dx = pos.X - lastPt.X;
-                        double dy = pos.Y - lastPt.Y;
-                        if (dx * dx + dy * dy >= 4.0) // At least 2px movement
-                        {
-                            _pencilPoints.Add(pos);
-                            _currentPencilPolyline.Points = new Avalonia.Collections.AvaloniaList<Point>(_pencilPoints);
-                            _currentPencilPolyline.InvalidateMeasure();
-                            _currentPencilPolyline.InvalidateVisual();
-                        }
-                    }
-                    else
-                    {
-                        _pencilPoints.Add(pos);
-                        _currentPencilPolyline.Points = new Avalonia.Collections.AvaloniaList<Point>(_pencilPoints);
-                        _currentPencilPolyline.InvalidateMeasure();
-                        _currentPencilPolyline.InvalidateVisual();
-                    }
+                    _activeShapeTool.OnPointerMoved(ToolContext, pos, e.KeyModifiers);
                 }
             }
             catch (Exception logEx) { AppLog.Warn(logEx); }
@@ -1294,99 +1176,11 @@ namespace ScreenShot_One_Avalonia
                 return;
             }
 
-            if (_isDrawingRect && _currentRect != null)
+            if (_activeShapeTool != null)
             {
-                _isDrawingRect = false;
-                if (_currentRect.Width <= 2) DrawingCanvas.Children.Remove(_currentRect);
-                else PushAction(new AddShapeAction(_currentRect));
-                _currentRect = null;
-            }
-            else if (_isDrawingArrow && _currentArrow != null)
-            {
-                _isDrawingArrow = false;
-                if (_currentArrow.Points.Count > 1)
-                {
-                    _currentArrow.Tag = ShapeType.StatusArrow;
-                    PushAction(new AddShapeAction(_currentArrow));
-                }
-                else DrawingCanvas.Children.Remove(_currentArrow);
-                _currentArrow = null;
-            }
-            else if (_isDrawingConnector && _currentConnectorCanvas != null)
-            {
-                _isDrawingConnector = false;
-                double dist = Math.Sqrt(Math.Pow(pos.X - _connectorStartPoint.X, 2) + Math.Pow(pos.Y - _connectorStartPoint.Y, 2));
-                if (dist <= 3)
-                {
-                    DrawingCanvas.Children.Remove(_currentConnectorCanvas);
-                }
-                else
-                {
-                    PushAction(new AddShapeAction(_currentConnectorCanvas));
-                }
-                _currentConnectorCanvas = null;
-                _currentConnectorLine = null;
-                _currentConnectorStartDot = null;
-                _currentConnectorEndDot = null;
-            }
-            else if (_isDrawingPencil && _currentPencilPolyline != null)
-            {
-                _isDrawingPencil = false;
-                if (_pencilPoints.Count == 0)
-                {
-                    DrawingCanvas.Children.Remove(_currentPencilPolyline);
-                }
-                else
-                {
-                    if (_pencilPoints.Count == 1)
-                    {
-                        _pencilPoints.Add(new Point(pos.X + 0.1, pos.Y + 0.1));
-                    }
-                    else if (_pencilPoints[^1] != pos)
-                    {
-                        _pencilPoints.Add(pos);
-                    }
-                    _currentPencilPolyline.Points = new Avalonia.Collections.AvaloniaList<Point>(_pencilPoints);
-                    _currentPencilPolyline.InvalidateMeasure();
-                    _currentPencilPolyline.InvalidateVisual();
-                    PushAction(new AddShapeAction(_currentPencilPolyline));
-                }
-                _currentPencilPolyline = null;
-            }
-            else if (_isDrawingEllipse && _currentEllipse != null)
-            {
-                _isDrawingEllipse = false;
-                if (_currentEllipse.Width <= 2 && _currentEllipse.Height <= 2) DrawingCanvas.Children.Remove(_currentEllipse);
-                else PushAction(new AddShapeAction(_currentEllipse));
-                _currentEllipse = null;
-            }
-            else if (_isDrawingLine && _currentLine != null)
-            {
-                _isDrawingLine = false;
-                var lp = _currentLine.Points;
-                double len = lp.Count > 1 ? Math.Sqrt(Math.Pow(lp[1].X - lp[0].X, 2) + Math.Pow(lp[1].Y - lp[0].Y, 2)) : 0;
-                if (len <= 3) DrawingCanvas.Children.Remove(_currentLine);
-                else PushAction(new AddShapeAction(_currentLine));
-                _currentLine = null;
-            }
-            else if ((_isDrawingPixelate || _isDrawingSpotlight) && _currentRect != null)
-            {
-                bool spotlight = _isDrawingSpotlight;
-                _isDrawingPixelate = false; _isDrawingSpotlight = false;
-                double w = _currentRect.Width; double h = _currentRect.Height; double left = Canvas.GetLeft(_currentRect); double top = Canvas.GetTop(_currentRect);
-                DrawingCanvas.Children.Remove(_currentRect); _currentRect = null;
-                if (w > 5 && h > 5)
-                {
-                    if (spotlight) AddSpotlight(new Rect(left, top, w, h));
-                    else ApplyPixelateToRegion(left, top, w, h);
-                }
-            }
-            else if (_isDrawingBlur && _currentRect != null)
-            {
-                _isDrawingBlur = false;
-                double w = _currentRect.Width; double h = _currentRect.Height; double left = Canvas.GetLeft(_currentRect); double top = Canvas.GetTop(_currentRect);
-                DrawingCanvas.Children.Remove(_currentRect); _currentRect = null;
-                if (w > 5 && h > 5) ApplyBlurToRegion(left, top, w, h);
+                var tool = _activeShapeTool;
+                _activeShapeTool = null;
+                tool.OnPointerReleased(ToolContext, pos, e.KeyModifiers);
             }
         }
 
@@ -1543,20 +1337,6 @@ namespace ScreenShot_One_Avalonia
         private void BtnConfirmCrop_Click(object? sender, RoutedEventArgs e) => PerformCrop();
         private void BtnCancelCrop_Click(object? sender, RoutedEventArgs e) => ExitCropMode();
 
-        private void UpdateArrowHead(IList<Point> pts, Point start, Point end)
-        {
-            if (Math.Abs(start.X - end.X) < 1) return;
-            double headLength = Math.Max(12, _strokeWidth * 4); double headAngle = 30;
-            double theta = Math.Atan2(end.Y - start.Y, end.X - start.X);
-            double phi1 = theta + Math.PI - headAngle * Math.PI / 180;
-            double headX1 = end.X + headLength * Math.Cos(phi1);
-            double headY1 = end.Y + headLength * Math.Sin(phi1);
-            double phi2 = theta + Math.PI + headAngle * Math.PI / 180;
-            double headX2 = end.X + headLength * Math.Cos(phi2);
-            double headY2 = end.Y + headLength * Math.Sin(phi2);
-            pts.Add(new Point(headX1, headY1)); pts.Add(end); pts.Add(new Point(headX2, headY2));
-        }
-
         private void StartEditingText(TextBlock tb)
         {
             double x = Canvas.GetLeft(tb); double y = Canvas.GetTop(tb);
@@ -1695,15 +1475,6 @@ namespace ScreenShot_One_Avalonia
             if (ComboStrokeWidth?.SelectedItem is ComboBoxItem item &&
                 double.TryParse(item.Tag?.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double w))
                 _strokeWidth = w;
-        }
-
-        /// <summary>Кінець лінії, вирівняний до найближчого кута, кратного 45° (з Shift).</summary>
-        private static Point SnapTo45(Point start, Point end)
-        {
-            var d = end - start;
-            double len = Math.Sqrt(d.X * d.X + d.Y * d.Y);
-            double angle = Math.Round(Math.Atan2(d.Y, d.X) / (Math.PI / 4)) * (Math.PI / 4);
-            return new Point(start.X + len * Math.Cos(angle), start.Y + len * Math.Sin(angle));
         }
 
         /// <summary>
@@ -1918,7 +1689,10 @@ namespace ScreenShot_One_Avalonia
             if (BtnShapesGroup.Parent is Control shapes) AddInlineGroup(shapes, Tool(DrawingTool.Rectangle), Tool(DrawingTool.Ellipse));
             if (BtnLinesGroup.Parent is Control lines) AddInlineGroup(lines, Tool(DrawingTool.Arrow), Tool(DrawingTool.Line), Tool(DrawingTool.Connector));
             if (BtnDrawGroup.Parent is Control draw) AddInlineGroup(draw, Tool(DrawingTool.Pencil), Tool(DrawingTool.Highlighter));
-            if (BtnHideGroup.Parent is Control hide) AddInlineGroup(hide, Tool(DrawingTool.Blur), Tool(DrawingTool.Spotlight));
+            if (BtnHideGroup.Parent is Control hide) AddInlineGroup(hide,
+                Tool(DrawingTool.Blur),
+                Tool(DrawingTool.Spotlight),
+                MakeInlineButton(Material.Icons.MaterialIconKind.ShieldLockOutline, Loc.T("Editor_SmartRedact"), () => BtnSmartRedact_Click(this, new RoutedEventArgs())));
             AddInlineGroup(BtnShareGroup,
                 MakeInlineButton(Material.Icons.MaterialIconKind.CloudUploadOutline, Loc.T("Editor_PublicLink"), () => BtnPublicUpload_Click(this, new RoutedEventArgs())),
                 MakeInlineButton(Material.Icons.MaterialIconKind.GoogleDrive, Loc.T("Editor_MyDriveTip"), () => BtnDriveUpload_Click(this, new RoutedEventArgs()),
