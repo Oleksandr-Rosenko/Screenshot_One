@@ -1,7 +1,7 @@
-• Video editor: cut several fragments at once and apply them all with one button. A single timeline with the selection, cut pieces and the current frame; “Trim edges”, “Undo” (Ctrl+Z), preview of the result without the cut parts.
-• Video editor: clearer buttons and labels, “Done” instead of separate “Save” and “Apply”; keys I/O set start and end, Delete cuts, Space plays/pauses.
+• Faster, smoother video editor: the timeline redraws more lightly, dragging handles no longer makes the video jerk, and “Apply” shows its progress.
 
 Changes in previous versions:
+• 3.5.0: video editor — several cuts at once, a single timeline, “Trim edges”, “Apply” and “Done”.
 • 3.4.1: smart redact on Mac.
 • 3.4.0: smart redaction of sensitive data, Ukrainian OCR on Windows, mouse clicks and audio in videos, multi-monitor fix.
 • 3.3.1: more reliable hotkeys (admin windows, with Settings open, after VMs), app icon in window title bars.

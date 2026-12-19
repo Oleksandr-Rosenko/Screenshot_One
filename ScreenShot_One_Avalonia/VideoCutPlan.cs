@@ -145,7 +145,8 @@ namespace ScreenShot_One_Avalonia
             filter.Append(inputs).Append($"concat=n={kept.Count}:v=1:a={(hasAudio ? 1 : 0)}[v]");
             if (hasAudio) filter.Append("[a]");
             string map = hasAudio ? "-map \"[v]\" -map \"[a]\" -c:a aac" : "-map \"[v]\"";
-            return $"-y -i \"{input}\" -filter_complex \"{filter}\" {map} -c:v libx264 -preset veryfast -crf 18 \"{output}\"";
+            // -progress pipe:1 — рядки «out_time=…» у stdout: редактор показує відсоток (довге відео ріжеться хвилину й довше)
+            return $"-y -nostats -progress pipe:1 -i \"{input}\" -filter_complex \"{filter}\" {map} -c:v libx264 -preset veryfast -crf 18 \"{output}\"";
         }
 
         /// <summary>«00:12.0» — для «пігулок» і підписів.</summary>

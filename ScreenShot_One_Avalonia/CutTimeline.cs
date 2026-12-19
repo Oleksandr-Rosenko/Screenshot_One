@@ -31,14 +31,14 @@ namespace ScreenShot_One_Avalonia
         public IReadOnlyList<(double Start, double End)> Cuts
         {
             get => _cuts;
-            set { _cuts = value ?? Array.Empty<(double, double)>(); InvalidateVisual(); }
+            set { _cuts = value ?? Array.Empty<(double, double)>(); _static = null; InvalidateVisual(); }
         }
 
         /// <summary>Перетягнули ручку: (початок, кінець).</summary>
         public event Action<double, double>? SelectionChanged;
         /// <summary>Перемотати на мілісекунду (клік або перетягування поза ручками).</summary>
         public event Action<double>? SeekRequested;
-        /// <summary>Почали/закінчили перемотку перетягуванням — редактор ставить відео на паузу й відновлює.</summary>
+        /// <summary>Почали/закінчили перетягування (шкали чи ручки) — редактор ставить відео на паузу й відновлює.</summary>
         public event Action? ScrubStarted, ScrubEnded;
 
         private enum Drag { None, Start, End, Seek }
@@ -54,12 +54,24 @@ namespace ScreenShot_One_Avalonia
             AffectsRender<CutTimeline>(DurationMsProperty, PositionMsProperty, SelectionStartMsProperty, SelectionEndMsProperty);
         }
 
+        // Лінивий кеш курсорів (не статичний ініціалізатор: курсор можна створити лише після запуску Avalonia)
+        private static Cursor? _hand, _resize;
+        private static Cursor HandCursor => _hand ??= new Cursor(StandardCursorType.Hand);
+        private static Cursor ResizeCursor => _resize ??= new Cursor(StandardCursorType.SizeWestEast);
+
         public CutTimeline()
         {
             Height = Top + TrackH + 4 + TicksH;
             ClipToBounds = false;
-            Cursor = new Cursor(StandardCursorType.Hand);
-            ActualThemeVariantChanged += (_, _) => InvalidateVisual();
+            Cursor = HandCursor;
+            ActualThemeVariantChanged += (_, _) => { _palette = null; _static = null; _labelText = null; InvalidateVisual(); };
+        }
+
+        protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+        {
+            base.OnPropertyChanged(change);
+            // Доріжка, вирізки й позначки часу залежать лише від тривалості й ширини — перебудовуємо лише тоді
+            if (change.Property == DurationMsProperty || change.Property == BoundsProperty) _static = null;
         }
 
         private double Left => Pad;
@@ -67,43 +79,88 @@ namespace ScreenShot_One_Avalonia
         private double X(double ms) => DurationMs <= 0 ? Left : Left + Math.Clamp(ms / DurationMs, 0, 1) * TrackWidth;
         private double Ms(double x) => DurationMs <= 0 ? 0 : Math.Clamp((x - Left) / TrackWidth, 0, 1) * DurationMs;
 
-        private IBrush B(string key, string fallback) => AppTheme.Brush(this, key, new SolidColorBrush(Color.Parse(fallback)));
-        private static IBrush Alpha(IBrush b, double opacity) =>
-            b is ISolidColorBrush s ? new SolidColorBrush(s.Color, opacity) : b;
+        // ---- Кеш (3.5.0): під час відтворення шкала перемальовується ~40 разів на секунду, а змінюється лише
+        // лінія кадру — пензлі, пера, штрихування й підписи не створюємо щоразу (раніше ~94 КБ сміття на кадр) ----
 
-        public override void Render(DrawingContext ctx)
+        private sealed class Palette
         {
-            var accent = B("AccentBrush", "#2E8F6F");
-            var danger = B("DangerBrush", "#B8432F");
-            var border = B("PanelBorderBrush", "#808080");
-            var panel = B("PanelBrush", "#FFFFFF");
-            var ink = B("ToolbarIconBrush", "#202020");
-            var muted = B("MutedTextBrush", "#808080");
-            var onAccent = B("OnAccentBrush", "#FFFFFF");
-            var face = new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
+            public readonly IBrush Accent, Danger, Panel, Ink, Muted, OnAccent, TrackFill, CutFill, SelFill;
+            public readonly IPen TrackPen, HatchPen, CutPen, EdgePen, GripPen;
+            public readonly Typeface Face = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold), Plain = new(FontFamily.Default);
 
-            // Доріжка — те, що залишиться
-            var track = new Rect(Left, Top, TrackWidth, TrackH);
-            ctx.DrawRectangle(Alpha(accent, 0.20), new Pen(border, 1), track, 8, 8);
+            public Palette(CutTimeline c)
+            {
+                IBrush B(string key, string fallback) => AppTheme.Brush(c, key, new SolidColorBrush(Color.Parse(fallback)));
+                static IBrush Alpha(IBrush b, double opacity) => b is ISolidColorBrush s ? new SolidColorBrush(s.Color, opacity) : b;
+                Accent = B("AccentBrush", "#2E8F6F"); Danger = B("DangerBrush", "#B8432F"); Panel = B("PanelBrush", "#FFFFFF");
+                Ink = B("ToolbarIconBrush", "#202020"); Muted = B("MutedTextBrush", "#808080"); OnAccent = B("OnAccentBrush", "#FFFFFF");
+                TrackFill = Alpha(Accent, 0.20); CutFill = Alpha(Danger, 0.16); SelFill = Alpha(Accent, 0.30);
+                TrackPen = new Pen(B("PanelBorderBrush", "#808080"), 1); HatchPen = new Pen(Alpha(Danger, 0.55), 2);
+                CutPen = new Pen(Danger, 1.5); EdgePen = new Pen(Accent, 2.5); GripPen = new Pen(OnAccent, 1.5);
+            }
+        }
+        private Palette? _palette;
+        private Palette Pal => _palette ??= new Palette(this);
 
-            // Вирізані шматки — червоне штрихування з ножицями
+        private sealed record StaticLayer(List<(Rect Rect, Geometry Hatch)> Cuts, List<(FormattedText Text, Point At)> Ticks);
+        private StaticLayer? _static;
+
+        private StaticLayer BuildStatic()
+        {
+            var p = Pal;
+            var cuts = new List<(Rect, Geometry)>();
             foreach (var (s, e) in _cuts)
             {
                 var r = new Rect(X(s), Top, Math.Max(2, X(e) - X(s)), TrackH);
+                var hatch = new StreamGeometry();
+                using (var g = hatch.Open())
+                    for (double k = r.X - TrackH; k < r.Right; k += 9)
+                    {
+                        g.BeginFigure(new Point(k, r.Bottom), false);
+                        g.LineTo(new Point(k + TrackH, r.Y));
+                        g.EndFigure(false);
+                    }
+                cuts.Add((r, hatch));
+            }
+            var ticks = new List<(FormattedText, Point)>();
+            if (DurationMs > 0)
+            {
+                double step = TickStepMs(DurationMs, TrackWidth);
+                for (double t = 0; t <= DurationMs + 1; t += step)
+                {
+                    var ft = new FormattedText(VideoCutPlan.Format(t)[..5], CultureInfo.InvariantCulture, FlowDirection.LeftToRight, p.Plain, 11, p.Muted);
+                    ticks.Add((ft, new Point(Math.Clamp(X(t) - ft.Width / 2, 0, Math.Max(0, Bounds.Width - ft.Width)), Top + TrackH + 4)));
+                }
+            }
+            return new StaticLayer(cuts, ticks);
+        }
+
+        private (double Start, double End) _labelKey = (-1, -1);
+        private FormattedText? _labelText;
+
+        public override void Render(DrawingContext ctx)
+        {
+            var p = Pal;
+            var layer = _static ??= BuildStatic();
+
+            // Доріжка — те, що залишиться
+            ctx.DrawRectangle(p.TrackFill, p.TrackPen, new Rect(Left, Top, TrackWidth, TrackH), 8, 8);
+
+            // Вирізані шматки — червоне штрихування з ножицями
+            foreach (var (r, hatch) in layer.Cuts)
+            {
                 using (ctx.PushClip(r))
                 {
-                    ctx.DrawRectangle(Alpha(danger, 0.16), null, r);
-                    var hatch = new Pen(Alpha(danger, 0.55), 2);
-                    for (double k = r.X - TrackH; k < r.Right; k += 9)
-                        ctx.DrawLine(hatch, new Point(k, r.Bottom), new Point(k + TrackH, r.Y));
+                    ctx.DrawRectangle(p.CutFill, null, r);
+                    ctx.DrawGeometry(null, p.HatchPen, hatch);
                 }
-                ctx.DrawRectangle(null, new Pen(danger, 1.5), r, 4, 4);
+                ctx.DrawRectangle(null, p.CutPen, r, 4, 4);
                 if (r.Width >= 26)
                 {
                     var c = r.Center;
-                    ctx.DrawEllipse(panel, null, c, 11, 11);
+                    ctx.DrawEllipse(p.Panel, null, c, 11, 11);
                     using (ctx.PushTransform(Matrix.CreateScale(16 / 24.0, 16 / 24.0) * Matrix.CreateTranslation(c.X - 8, c.Y - 8)))
-                        ctx.DrawGeometry(danger, null, Scissors);
+                        ctx.DrawGeometry(p.Danger, null, Scissors);
                 }
             }
 
@@ -112,46 +169,41 @@ namespace ScreenShot_One_Avalonia
             bool hasSelection = DurationMs > 0 && xe - xs >= 1;
             if (hasSelection)
             {
-                ctx.DrawRectangle(Alpha(accent, 0.30), null, new Rect(xs, Top, xe - xs, TrackH));
-                var edge = new Pen(accent, 2.5);
-                ctx.DrawLine(edge, new Point(xs, Top + 1), new Point(xe, Top + 1));
-                ctx.DrawLine(edge, new Point(xs, Top + TrackH - 1), new Point(xe, Top + TrackH - 1));
-                foreach (var x in new[] { xs, xe })
-                {
-                    ctx.DrawRectangle(accent, null, new Rect(x - HandleW / 2, Top - 4, HandleW, TrackH + 8), 5, 5);
-                    var grip = new Pen(onAccent, 1.5);
-                    ctx.DrawLine(grip, new Point(x - 1.5, Top + 10), new Point(x - 1.5, Top + TrackH - 10));
-                    ctx.DrawLine(grip, new Point(x + 1.5, Top + 10), new Point(x + 1.5, Top + TrackH - 10));
-                }
+                ctx.DrawRectangle(p.SelFill, null, new Rect(xs, Top, xe - xs, TrackH));
+                ctx.DrawLine(p.EdgePen, new Point(xs, Top + 1), new Point(xe, Top + 1));
+                ctx.DrawLine(p.EdgePen, new Point(xs, Top + TrackH - 1), new Point(xe, Top + TrackH - 1));
+                DrawHandle(ctx, p, xs);
+                DrawHandle(ctx, p, xe);
             }
 
             // Поточний кадр
             double xp = X(PositionMs);
-            ctx.DrawRectangle(ink, null, new Rect(xp - 1, Top - 7, 2, TrackH + 14), 1, 1);
-            ctx.DrawEllipse(ink, null, new Point(xp, Top - 6), 6, 6);
+            ctx.DrawRectangle(p.Ink, null, new Rect(xp - 1, Top - 7, 2, TrackH + 14), 1, 1);
+            ctx.DrawEllipse(p.Ink, null, new Point(xp, Top - 6), 6, 6);
 
-            // Підпис виділеного (поверх лінії кадру)
+            // Підпис виділеного (поверх лінії кадру); текст перебудовується, лише коли змінились межі
             if (hasSelection)
             {
-                var ft = new FormattedText($"{VideoCutPlan.Format(SelectionStartMs)} – {VideoCutPlan.Format(SelectionEndMs)}",
-                    CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, 11, onAccent);
-                double w = ft.Width + 14, lx = Math.Clamp((xs + xe - w) / 2, 0, Math.Max(0, Bounds.Width - w));
-                ctx.DrawRectangle(accent, null, new Rect(lx, Top - 12, w, ft.Height + 2), 6, 6);
-                ctx.DrawText(ft, new Point(lx + 7, Top - 11));
+                if (_labelText == null || _labelKey != (SelectionStartMs, SelectionEndMs))
+                {
+                    _labelKey = (SelectionStartMs, SelectionEndMs);
+                    _labelText = new FormattedText($"{VideoCutPlan.Format(SelectionStartMs)} – {VideoCutPlan.Format(SelectionEndMs)}",
+                        CultureInfo.InvariantCulture, FlowDirection.LeftToRight, p.Face, 11, p.OnAccent);
+                }
+                double w = _labelText.Width + 14, lx = Math.Clamp((xs + xe - w) / 2, 0, Math.Max(0, Bounds.Width - w));
+                ctx.DrawRectangle(p.Accent, null, new Rect(lx, Top - 12, w, _labelText.Height + 2), 6, 6);
+                ctx.DrawText(_labelText, new Point(lx + 7, Top - 11));
             }
 
             // Позначки часу під шкалою
-            if (DurationMs > 0)
-            {
-                double step = TickStepMs(DurationMs, TrackWidth);
-                for (double t = 0; t <= DurationMs + 1; t += step)
-                {
-                    var ft = new FormattedText(VideoCutPlan.Format(t)[..5], CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                        new Typeface(FontFamily.Default), 11, muted);
-                    double tx = Math.Clamp(X(t) - ft.Width / 2, 0, Math.Max(0, Bounds.Width - ft.Width));
-                    ctx.DrawText(ft, new Point(tx, Top + TrackH + 4));
-                }
-            }
+            foreach (var (text, at) in layer.Ticks) ctx.DrawText(text, at);
+        }
+
+        private static void DrawHandle(DrawingContext ctx, Palette p, double x)
+        {
+            ctx.DrawRectangle(p.Accent, null, new Rect(x - HandleW / 2, Top - 4, HandleW, TrackH + 8), 5, 5);
+            ctx.DrawLine(p.GripPen, new Point(x - 1.5, Top + 10), new Point(x - 1.5, Top + TrackH - 10));
+            ctx.DrawLine(p.GripPen, new Point(x + 1.5, Top + 10), new Point(x + 1.5, Top + TrackH - 10));
         }
 
         /// <summary>Крок позначок: «круглий» (1, 2, 5, 10, 15, 30 с, 1, 2, 5, 10 хв), щоб їх було не більше ~8.</summary>
@@ -170,12 +222,12 @@ namespace ScreenShot_One_Avalonia
             double x = e.GetPosition(this).X;
             double xs = X(SelectionStartMs), xe = X(SelectionEndMs);
             double ds = Math.Abs(x - xs), de = Math.Abs(x - xe);
+            ScrubStarted?.Invoke();
             if (ds <= HitSlop || de <= HitSlop)
                 _drag = ds < de || (ds == de && x < xs) ? Drag.Start : Drag.End;
             else
             {
                 _drag = Drag.Seek;
-                ScrubStarted?.Invoke();
                 SeekRequested?.Invoke(Ms(x));
             }
             e.Pointer.Capture(this);
@@ -189,7 +241,8 @@ namespace ScreenShot_One_Avalonia
             if (_drag == Drag.None)
             {
                 bool nearHandle = Math.Abs(x - X(SelectionStartMs)) <= HitSlop || Math.Abs(x - X(SelectionEndMs)) <= HitSlop;
-                Cursor = new Cursor(nearHandle ? StandardCursorType.SizeWestEast : StandardCursorType.Hand);
+                var want = nearHandle ? ResizeCursor : HandCursor;
+                if (!ReferenceEquals(Cursor, want)) Cursor = want;
                 return;
             }
             double ms = Ms(x);
@@ -216,7 +269,7 @@ namespace ScreenShot_One_Avalonia
 
         private void EndDrag()
         {
-            if (_drag == Drag.Seek) ScrubEnded?.Invoke();
+            if (_drag != Drag.None) ScrubEnded?.Invoke();
             _drag = Drag.None;
         }
     }

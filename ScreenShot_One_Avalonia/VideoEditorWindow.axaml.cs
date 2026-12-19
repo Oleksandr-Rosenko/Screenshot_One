@@ -380,14 +380,20 @@ namespace ScreenShot_One_Avalonia
             {
                 if (_isClosedCleanly || !_isVideoLoaded || _mediaPlayer == null) return;
                 if (_isDraggingSlider) return;
+                // Щойно перемотали, а VLC ще не оновив Time — не повертаємо лінію кадру на старе місце
+                if (!_mediaPlayer.IsPlaying && (DateTime.Now - _lastSliderSeekTime).TotalMilliseconds < 150) return;
 
                 long current = _mediaPlayer.Time;
                 long total = _mediaPlayer.Length;
                 if (total <= 0) return;
 
-                // Перегляд результату: вирізане пропускаємо, поки відео грає
-                if (_mediaPlayer.IsPlaying && _plan.SkipTarget(current) is double skip)
+                // Перегляд результату: вирізане пропускаємо, поки відео грає.
+                // VLC оновлює Time із запізненням — ту саму перемотку не повторюємо 400 мс (інакше картинка смикається)
+                if (_mediaPlayer.IsPlaying && _plan.SkipTarget(current) is double skip
+                    && !(Math.Abs(skip - _lastSkipTarget) < 1 && (DateTime.Now - _lastSkipAt).TotalMilliseconds < 400))
                 {
+                    _lastSkipTarget = skip;
+                    _lastSkipAt = DateTime.Now;
                     if (skip >= total - 150)
                     {
                         _mediaPlayer.Pause();
@@ -441,14 +447,42 @@ namespace ScreenShot_One_Avalonia
                 _mediaPlayer.Pause();
                 MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
             }
-            // Під час перетягування — не частіше ніж раз на 60 мс (VLC не встигає й смикається)
-            if (!_isDraggingSlider || (DateTime.Now - _lastSliderSeekTime).TotalMilliseconds > 60)
+            // Не частіше ніж раз на 60 мс (перетягування ручки чи шкали дає десятки подій на секунду — VLC не встигає
+            // й смикається); останню позицію доперемотуємо, щойно рух зупинився
+            if ((DateTime.Now - _lastSliderSeekTime).TotalMilliseconds > 60)
             {
                 _lastSliderSeekTime = DateTime.Now;
                 _mediaPlayer.Time = target;
+                _pendingSeekMs = -1;
+            }
+            else
+            {
+                _pendingSeekMs = target;
+                _seekTrail ??= CreateSeekTrail();
+                _seekTrail.Stop();
+                _seekTrail.Start();
             }
             Timeline.PositionMs = target;
             TxtCurrentTime.Text = FormatTimeWithHundredths(target);
+        }
+
+        private long _pendingSeekMs = -1;
+        private DispatcherTimer? _seekTrail;
+        private double _lastSkipTarget = -1;
+        private DateTime _lastSkipAt = DateTime.MinValue;
+
+        private DispatcherTimer CreateSeekTrail()
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(70) };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                if (_pendingSeekMs < 0 || _mediaPlayer == null || !_isVideoLoaded) return;
+                _lastSliderSeekTime = DateTime.Now;
+                _mediaPlayer.Time = _pendingSeekMs;
+                _pendingSeekMs = -1;
+            };
+            return t;
         }
 
         private double CurrentMs => _mediaPlayer?.Time > 0 ? _mediaPlayer.Time : Timeline.PositionMs;
@@ -598,6 +632,9 @@ namespace ScreenShot_One_Avalonia
             ShowToast(Loc.T("VEditor_Cutting"));
 
             var kept = _plan.KeptSegments();
+            double resultMs = Math.Max(1, _plan.ResultDurationMs);
+            TxtLoading.Text = Loc.T("VEditor_Cutting");
+            TxtLoading.IsVisible = true;
             string directory = Path.GetDirectoryName(_sourceFile) ?? "";
             string outputPath = Path.Combine(directory, $"{Path.GetFileNameWithoutExtension(_sourceFile)}_cut_{DateTime.Now:HHmmssfff}{Path.GetExtension(_sourceFile)}");
 
@@ -628,12 +665,26 @@ namespace ScreenShot_One_Avalonia
                         CreateNoWindow = true,
                         UseShellExecute = false,
                         RedirectStandardError = true,
+                        RedirectStandardOutput = true,
                     };
                     AppLog.Write($"[Video] вирізки: {_plan.Cuts.Count}, шматків лишається {kept.Count}, звук {hasAudio}");
+                    var sw = Stopwatch.StartNew();
                     using (var process = Process.Start(psi))
                     {
-                        string err = process != null ? await process.StandardError.ReadToEndAsync() : "";
+                        var errTask = process != null ? process.StandardError.ReadToEndAsync() : Task.FromResult("");
+                        // Відсоток поверх відео: «out_time=00:00:12.345678» від -progress
+                        int lastPercent = -1;
+                        while (process != null && await process.StandardOutput.ReadLineAsync() is string line)
+                        {
+                            if (!line.StartsWith("out_time=", StringComparison.Ordinal) || !TimeSpan.TryParse(line[9..], System.Globalization.CultureInfo.InvariantCulture, out var done)) continue;
+                            int percent = (int)Math.Clamp(done.TotalMilliseconds / resultMs * 100, 0, 99);
+                            if (percent == lastPercent) continue;
+                            lastPercent = percent;
+                            Dispatcher.UIThread.Post(() => TxtLoading.Text = Loc.F("VEditor_CuttingProgress", percent));
+                        }
+                        string err = await errTask;
                         if (process != null) await process.WaitForExitAsync();
+                        AppLog.Write($"[Video] ffmpeg: {sw.ElapsedMilliseconds} мс, код {process?.ExitCode}");
                         if (process == null || process.ExitCode != 0)
                         {
                             try { if (File.Exists(outputPath)) File.Delete(outputPath); } catch (Exception logEx) { AppLog.Warn(logEx); }
@@ -674,6 +725,7 @@ namespace ScreenShot_One_Avalonia
             finally
             {
                 _isApplying = false;
+                TxtLoading.IsVisible = false;
                 SetBusy(false);
             }
         }

@@ -311,6 +311,7 @@ namespace ScreenShot_One_Avalonia
             ["VEditor_PendingClose"] = new[] { "Застосувати вирізки ({0}) перед закриттям?\n\n«Так» — застосувати, «Ні» — відкинути.", "Apply the cuts ({0}) before closing?\n\n“Yes” applies them, “No” discards them.", "Применить вырезки ({0}) перед закрытием?\n\n«Да» — применить, «Нет» — отбросить." },
             ["VEditor_PendingExport"] = new[] { "Спершу застосувати вирізки ({0})?\n\n«Так» — застосувати, «Ні» — використати відео без них.", "Apply the cuts ({0}) first?\n\n“Yes” applies them, “No” uses the video without them.", "Сначала применить вырезки ({0})?\n\n«Да» — применить, «Нет» — использовать видео без них." },
             ["VEditor_Cutting"] = new[] { "Вирізаю фрагменти…", "Cutting fragments…", "Вырезаю фрагменты…" },
+            ["VEditor_CuttingProgress"] = new[] { "Вирізаю фрагменти… {0} %", "Cutting fragments… {0} %", "Вырезаю фрагменты… {0} %" },
             ["VEditor_CutsApplied"] = new[] { "Вирізки застосовано", "Cuts applied", "Вырезки применены" },
             ["VEditor_StartHere"] = new[] { "Початок тут", "Start here", "Начало здесь" },
             ["VEditor_EndHere"] = new[] { "Кінець тут", "End here", "Конец здесь" },
