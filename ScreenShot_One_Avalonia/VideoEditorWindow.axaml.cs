@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using Avalonia.Platform.Storage;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
@@ -20,9 +22,13 @@ using MsBox.Avalonia;
 
 namespace ScreenShot_One_Avalonia
 {
+    /// <summary>
+    /// Відеоредактор. 3.5.0: одна шкала (CutTimeline) і кілька вирізок за раз — вони копляться в чернетці
+    /// (VideoCutPlan), видно на шкалі й у списку, при відтворенні пропускаються; файл міняється лише на «Застосувати»
+    /// (усі вирізки одним проходом ffmpeg). «Готово» закриває редактор (з питанням, якщо є незастосовані вирізки).
+    /// </summary>
     public partial class VideoEditorWindow : SukiWindow
     {
-        // Кольори з палітри «Хвоя і м'ята» (App.axaml)
         private IBrush ThemeBrush(string key) => AppTheme.Brush(this, key, Brushes.Gray);
 
         private LibVLC? _libVLC;
@@ -31,6 +37,7 @@ namespace ScreenShot_One_Avalonia
         private DispatcherTimer? _timer;
         private long _lastDisplayedTime = -1;
 
+        // Перемотка перетягуванням по шкалі: таймер не рухає лінію кадру, поки користувач її тягне
         private bool _isDraggingSlider = false;
         private bool _wasPlayingBeforeDrag = false;
         private DateTime _lastSliderSeekTime = DateTime.MinValue;
@@ -40,12 +47,10 @@ namespace ScreenShot_One_Avalonia
         private Exception? _playerInitError;
         private bool _isVideoKept = false;
         private bool _isVideoLoaded = false;
+        private bool _isApplying = false;
+        private bool _cutsDecided = false;
 
-        private bool _isProgrammaticTrimChange = false;
-        private bool _trimSeekPending = false;
-        private DateTime _lastTrimChangeTime = DateTime.MinValue;
-        private double _lastTrimValue = 0;
-        private bool _isCutoutMode = false;
+        private readonly VideoCutPlan _plan = new();
 
         private HistoryWindow? _historyOwner;
         private HistoryItem? _sourceHistoryItem;
@@ -55,7 +60,6 @@ namespace ScreenShot_One_Avalonia
         public VideoEditorWindow(string videoPath, bool isNewRecording = false, HistoryWindow? historyOwner = null, HistoryItem? sourceItem = null)
         {
             InitializeComponent();
-            UpdateButtonStyles();
             _sourceFile = videoPath;
             _isNewRecording = isNewRecording;
             _historyOwner = historyOwner;
@@ -64,8 +68,32 @@ namespace ScreenShot_One_Avalonia
             if (_historyOwner != null)
             {
                 BtnBackToHistory.IsVisible = true;
-                if (SepBackToHistory != null) SepBackToHistory.IsVisible = true;
+                SepBackToHistory.IsVisible = true;
             }
+
+            _plan.Changed += OnPlanChanged;
+            Timeline.SelectionChanged += (start, end) =>
+            {
+                Timeline.SelectionStartMs = start;
+                Timeline.SelectionEndMs = end;
+                // Перетягуєте ручку — видно кадр на межі
+                SeekTo(Math.Abs(start - _dragStartSnapshot.Start) > 0.5 ? start : end, keepPlaying: false);
+                _dragStartSnapshot = (start, end);
+            };
+            Timeline.SeekRequested += ms => SeekTo(ms, keepPlaying: true);
+            Timeline.ScrubStarted += () =>
+            {
+                _isDraggingSlider = true;
+                _wasPlayingBeforeDrag = _mediaPlayer?.IsPlaying == true;
+                if (_wasPlayingBeforeDrag) { _mediaPlayer!.Pause(); MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play; }
+            };
+            Timeline.ScrubEnded += () =>
+            {
+                _isDraggingSlider = false;
+                if (_wasPlayingBeforeDrag && _mediaPlayer != null) { _mediaPlayer.Play(); MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Pause; }
+            };
+            // Клавіші: тунельний обробник — щоб пробіл не «натискав» кнопку у фокусі
+            AddHandler(KeyDownEvent, OnEditorKeyDown, RoutingStrategies.Tunnel);
 
             try
             {
@@ -75,69 +103,6 @@ namespace ScreenShot_One_Avalonia
 
                 _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(25) };
                 _timer.Tick += Timer_Tick;
-
-                TrimStartSlider.PropertyChanged += TrimSlider_PropertyChanged;
-                TrimEndSlider.PropertyChanged += TrimSlider_PropertyChanged;
-
-                // Смуга обрізки: ручки міняють межі (через ті самі повзунки-модель), клік по смузі — перемотка
-                TrimBar.RangeChanged += (start, end, movedStart) =>
-                {
-                    if (movedStart) TrimStartSlider.Value = start;
-                    else TrimEndSlider.Value = end;
-                };
-                TrimBar.SeekRequested += percent =>
-                {
-                    if (!_isVideoLoaded || _mediaPlayer == null || _mediaPlayer.Length <= 0) return;
-                    EnsurePlayerReadyForPlayback();
-                    long ms = (long)(percent / 100.0 * _mediaPlayer.Length);
-                    _mediaPlayer.Time = ms;
-                    VideoSlider.Value = percent;
-                    TxtCurrentTime.Text = FormatTimeWithHundredths(ms);
-                };
-                VideoSlider.PropertyChanged += (_, e) =>
-                {
-                    if (e.Property == Slider.ValueProperty) TrimBar.Position = VideoSlider.Value;
-                };
-
-                // Seamless timeline scrubbing without jitter
-                VideoSlider.AddHandler(InputElement.PointerPressedEvent, (s, e) =>
-                {
-                    _isDraggingSlider = true;
-                    _wasPlayingBeforeDrag = _mediaPlayer?.IsPlaying == true;
-                    if (_wasPlayingBeforeDrag && _mediaPlayer != null)
-                    {
-                        _mediaPlayer.Pause();
-                        MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
-                    }
-                }, RoutingStrategies.Tunnel);
-
-                VideoSlider.AddHandler(InputElement.PointerReleasedEvent, (s, e) =>
-                {
-                    CommitSliderSeek();
-                }, RoutingStrategies.Tunnel);
-
-                VideoSlider.AddHandler(InputElement.PointerCaptureLostEvent, (s, e) =>
-                {
-                    CommitSliderSeek();
-                }, RoutingStrategies.Tunnel);
-
-                VideoSlider.PropertyChanged += (s, e) =>
-                {
-                    if (e.Property.Name == nameof(Slider.Value) && _isDraggingSlider && _isVideoLoaded && _mediaPlayer != null && _mediaPlayer.Length > 0)
-                    {
-                        if (e.NewValue is double val)
-                        {
-                            long targetMs = (long)(val / 100.0 * _mediaPlayer.Length);
-                            TxtCurrentTime.Text = FormatTimeWithHundredths(targetMs);
-
-                            if ((DateTime.Now - _lastSliderSeekTime).TotalMilliseconds > 60)
-                            {
-                                _lastSliderSeekTime = DateTime.Now;
-                                _mediaPlayer.Time = targetMs;
-                            }
-                        }
-                    }
-                };
             }
             catch (Exception ex)
             {
@@ -156,7 +121,6 @@ namespace ScreenShot_One_Avalonia
                     if (!string.IsNullOrEmpty(_sourceFile))
                     {
                         TxtVideoTitle.Text = Path.GetFileName(_sourceFile);
-                        UpdateButtonStyles();
 
                         if (File.Exists(_sourceFile) && string.IsNullOrEmpty(_backupOriginalFile))
                         {
@@ -205,9 +169,8 @@ namespace ScreenShot_One_Avalonia
 
                         TxtLoading.IsVisible = false;
                         _isVideoLoaded = true;
-
-                        UpdateTrimHighlight();
-                        UpdateTrimTimeLabels();
+                        await WaitForLengthAsync();
+                        ResetPlanForLoadedVideo();
 
                         _timer?.Start();
                     }
@@ -221,7 +184,14 @@ namespace ScreenShot_One_Avalonia
 
             this.Closing += (s, e) =>
             {
-                // Новий запис закривають без «Зберегти» — питаємо, а не видаляємо мовчки (раніше відео просто зникало)
+                // Незастосовані вирізки — питаємо (Застосувати / Відкинути / Скасувати)
+                if (_plan.HasCuts && !_cutsDecided && !_isApplying)
+                {
+                    e.Cancel = true;
+                    AskPendingCutsBeforeCloseAsync().FireAndForget("Незастосовані вирізки");
+                    return;
+                }
+                // Новий запис закривають без «Готово» — питаємо, а не видаляємо мовчки (раніше відео просто зникало)
                 if (_isNewRecording && !_isVideoKept && !_closeDecided)
                 {
                     e.Cancel = true;
@@ -243,11 +213,32 @@ namespace ScreenShot_One_Avalonia
                     Dispatcher.UIThread.Post(() =>
                     {
                         MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
-                        VideoSlider.Value = 0;
+                        Timeline.PositionMs = 0;
                         TxtCurrentTime.Text = "00:00.00";
                     });
                 };
             }
+        }
+
+        private (double Start, double End) _dragStartSnapshot;
+
+        private async Task WaitForLengthAsync()
+        {
+            for (int i = 0; i < 40 && (_mediaPlayer?.Length ?? 0) <= 0; i++) await Task.Delay(50);
+        }
+
+        /// <summary>Нове (або щойно обрізане) відео: чиста чернетка, виділення — уся довжина.</summary>
+        private void ResetPlanForLoadedVideo()
+        {
+            double total = Math.Max(0, _mediaPlayer?.Length ?? 0);
+            _plan.Reset(total);
+            Timeline.DurationMs = total;
+            Timeline.SelectionStartMs = 0;
+            Timeline.SelectionEndMs = total;
+            _dragStartSnapshot = (0, total);
+            Timeline.PositionMs = 0;
+            TxtTotalTime.Text = "/ " + FormatTimeWithHundredths((long)total);
+            TxtVideoDuration.Text = VideoCutPlan.Format(total)[..5];
         }
 
         private bool _closeDecided;
@@ -267,6 +258,7 @@ namespace ScreenShot_One_Avalonia
         internal void CloseDiscarding()
         {
             _closeDecided = true;
+            _cutsDecided = true;
             Close();
         }
 
@@ -292,31 +284,6 @@ namespace ScreenShot_One_Avalonia
                 catch (Exception ex)
                 {
                     AppLog.Write($"EnsurePlayerReadyForPlayback error: {ex.Message}");
-                }
-            }
-        }
-
-        private void CommitSliderSeek()
-        {
-            if (!_isDraggingSlider) return;
-            _isDraggingSlider = false;
-
-            if (_isVideoLoaded && _mediaPlayer != null && _mediaPlayer.Length > 0)
-            {
-                EnsurePlayerReadyForPlayback();
-
-                long targetMs = (long)(VideoSlider.Value / 100.0 * _mediaPlayer.Length);
-                _mediaPlayer.Time = targetMs;
-                TxtCurrentTime.Text = FormatTimeWithHundredths(targetMs);
-
-                if (_wasPlayingBeforeDrag)
-                {
-                    _mediaPlayer.Play();
-                    MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Pause;
-                }
-                else
-                {
-                    MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
                 }
             }
         }
@@ -412,93 +379,50 @@ namespace ScreenShot_One_Avalonia
             try
             {
                 if (_isClosedCleanly || !_isVideoLoaded || _mediaPlayer == null) return;
-
-                if (_trimSeekPending)
-                {
-                    if ((DateTime.Now - _lastTrimChangeTime).TotalMilliseconds > 120)
-                    {
-                        _trimSeekPending = false;
-
-                        if (_mediaPlayer.IsPlaying)
-                        {
-                            _mediaPlayer.Pause();
-                            MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
-                        }
-
-                        long previewTimeMs = _mediaPlayer.Length > 0 ? (long)(_lastTrimValue / 100.0 * _mediaPlayer.Length) : 0;
-                        _mediaPlayer.Time = previewTimeMs;
-                    }
-                    return;
-                }
-
                 if (_isDraggingSlider) return;
 
                 long current = _mediaPlayer.Time;
                 long total = _mediaPlayer.Length;
+                if (total <= 0) return;
 
-                if (total > 0)
+                // Перегляд результату: вирізане пропускаємо, поки відео грає
+                if (_mediaPlayer.IsPlaying && _plan.SkipTarget(current) is double skip)
                 {
-                    if (BtnTrimMode.IsChecked == true)
+                    if (skip >= total - 150)
                     {
-                        long startMs = (long)(TrimStartSlider.Value / 100.0 * total);
-                        long endMs = (long)(TrimEndSlider.Value / 100.0 * total);
-
-                        if (!_isCutoutMode)
-                        {
-                            if (current >= endMs && _mediaPlayer.IsPlaying)
-                            {
-                                _mediaPlayer.Pause();
-                                _mediaPlayer.Time = startMs;
-                                VideoSlider.Value = (double)startMs / total * 100.0;
-                                TxtCurrentTime.Text = FormatTimeWithHundredths(startMs);
-                                MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
-                                return;
-                            }
-                        }
-                        else
-                        {
-                            // In Cutout mode: seamlessly skip over the cut section during playback preview!
-                            if (current >= startMs && current < endMs && _mediaPlayer.IsPlaying)
-                            {
-                                _mediaPlayer.Time = endMs;
-                                current = endMs;
-                            }
-                        }
+                        _mediaPlayer.Pause();
+                        MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
+                        current = (long)(_plan.KeptSegments().FirstOrDefault().Start);
+                        _mediaPlayer.Time = current;
                     }
                     else
                     {
-                        // Video reached end in normal playback
-                        if ((current >= total - 150 || _mediaPlayer.State == VLCState.Ended) && _mediaPlayer.IsPlaying)
-                        {
-                            _mediaPlayer.Pause();
-                            _mediaPlayer.Time = 0;
-                            VideoSlider.Value = 0;
-                            TxtCurrentTime.Text = "00:00.00";
-                            MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
-                            return;
-                        }
+                        _mediaPlayer.Time = (long)skip;
+                        current = (long)skip;
                     }
-
-                    if (!_mediaPlayer.IsPlaying && _mediaPlayer.State != VLCState.Opening && _mediaPlayer.State != VLCState.Buffering)
-                    {
-                        if (MainPlayIcon.Kind != Material.Icons.MaterialIconKind.Play)
-                        {
-                            MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
-                        }
-                    }
-
-                    if (!_mediaPlayer.IsPlaying && current == _lastDisplayedTime && !_trimSeekPending)
-                    {
-                        return;
-                    }
-                    _lastDisplayedTime = current;
-
-                    if (total - current < 150) current = total;
-
-                    VideoSlider.Value = (double)current / total * 100.0;
-                    TxtCurrentTime.Text = FormatTimeWithHundredths(current);
-                    TxtTotalTime.Text = FormatTimeWithHundredths(total);
                 }
+
+                // Кінець відео при звичайному відтворенні
+                if ((current >= total - 150 || _mediaPlayer.State == VLCState.Ended) && _mediaPlayer.IsPlaying)
+                {
+                    _mediaPlayer.Pause();
+                    _mediaPlayer.Time = 0;
+                    Timeline.PositionMs = 0;
+                    TxtCurrentTime.Text = "00:00.00";
+                    MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
+                    return;
+                }
+
+                if (!_mediaPlayer.IsPlaying && _mediaPlayer.State != VLCState.Opening && _mediaPlayer.State != VLCState.Buffering
+                    && MainPlayIcon.Kind != Material.Icons.MaterialIconKind.Play)
+                    MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
+
+                if (!_mediaPlayer.IsPlaying && current == _lastDisplayedTime) return;
+                _lastDisplayedTime = current;
+
+                if (total - current < 150) current = total;
+                Timeline.PositionMs = current;
+                TxtCurrentTime.Text = FormatTimeWithHundredths(current);
             }
             catch (Exception ex)
             {
@@ -506,196 +430,31 @@ namespace ScreenShot_One_Avalonia
             }
         }
 
-        private void UpdateButtonStyles()
+        /// <summary>Перемотати на мілісекунду (шкала, кнопки ±5 с, «Початок/Кінець тут»).</summary>
+        private void SeekTo(double ms, bool keepPlaying)
         {
-            try
+            if (!_isVideoLoaded || _mediaPlayer == null || _mediaPlayer.Length <= 0) return;
+            EnsurePlayerReadyForPlayback();
+            long target = (long)Math.Clamp(ms, 0, _mediaPlayer.Length);
+            if (!keepPlaying && _mediaPlayer.IsPlaying)
             {
-                bool isDark = this.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
-                // Кольори кнопки Google Диска задані в XAML через DynamicResource — вони самі міняються з темою.
-                // (Раніше тут ставились локальні кольори, і до показу вікна вони виходили сірими.)
-                if (BtnUpload != null) BtnUpload.BorderThickness = new Thickness(1.5);
+                _mediaPlayer.Pause();
+                MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
             }
-            catch (Exception logEx) { AppLog.Warn(logEx); }
-        }
-
-        /// <summary>Межі обрізки зі «повзунків-моделі» — на смугу TrimBar.</summary>
-        private void UpdateTrimHighlight()
-        {
-            double startVal = Math.Clamp(TrimStartSlider.Value, 0, 100);
-            double endVal = Math.Clamp(TrimEndSlider.Value, 0, 100);
-            TrimBar.Start = Math.Min(startVal, endVal);
-            TrimBar.End = endVal;
-        }
-
-        private void BtnTrimModeKeep_Click(object? sender, RoutedEventArgs e) => SetTrimMode(false);
-        private void BtnTrimModeCut_Click(object? sender, RoutedEventArgs e) => SetTrimMode(true);
-
-        private void SetTrimMode(bool isCutout)
-        {
-            try
+            // Під час перетягування — не частіше ніж раз на 60 мс (VLC не встигає й смикається)
+            if (!_isDraggingSlider || (DateTime.Now - _lastSliderSeekTime).TotalMilliseconds > 60)
             {
-                _isCutoutMode = isCutout;
-                // Активний режим — суцільна кнопка кольору дії (зелений «залишити» / червоний «вирізати»), інший — звичайний
-                var accent = ThemeBrush("AccentBrush");
-                var danger = ThemeBrush("DangerBrush");
-                var onAccent = ThemeBrush("OnAccentBrush");
-                var normal = ThemeBrush("ToolbarIconBrush");
-
-                BtnTrimModeKeep.Background = !isCutout ? accent : Brushes.Transparent;
-                IconTrimModeKeep.Foreground = !isCutout ? onAccent : normal;
-                TxtTrimModeKeep.Foreground = !isCutout ? onAccent : normal;
-                BtnTrimModeCut.Background = isCutout ? danger : Brushes.Transparent;
-                IconTrimModeCut.Foreground = isCutout ? onAccent : normal;
-                TxtTrimModeCut.Foreground = isCutout ? onAccent : normal;
-
-                TrimBar.IsCutMode = isCutout;
-                if (TxtBtnSave != null) TxtBtnSave.Text = Loc.T("VEditor_TrimAndSave");
-
-                UpdateTrimHighlight();
-                UpdateTrimTimeLabels();
+                _lastSliderSeekTime = DateTime.Now;
+                _mediaPlayer.Time = target;
             }
-            catch (Exception ex)
-            {
-                AppLog.Write($"SetTrimMode error: {ex}");
-            }
+            Timeline.PositionMs = target;
+            TxtCurrentTime.Text = FormatTimeWithHundredths(target);
         }
 
-        private void UpdateTrimTimeLabels()
-        {
-            if (_mediaPlayer == null || _mediaPlayer.Length <= 0) return;
+        private double CurrentMs => _mediaPlayer?.Time > 0 ? _mediaPlayer.Time : Timeline.PositionMs;
 
-            long totalMs = _mediaPlayer.Length;
-            long startMs = (long)(TrimStartSlider.Value / 100.0 * totalMs);
-            long endMs = (long)(TrimEndSlider.Value / 100.0 * totalMs);
-            long selectedMs = Math.Max(0, endMs - startMs);
-            long resultMs = _isCutoutMode ? Math.Max(0, totalMs - selectedMs) : selectedMs;
-
-            TrimBar.DurationMs = totalMs;
-            // Простими словами: що станеться з відео після «Застосувати»
-            TxtTrimStatusBanner.Text = Loc.F(_isCutoutMode ? "VEditor_SummaryCut" : "VEditor_SummaryKeep",
-                FormatTimeWithHundredths(startMs), FormatTimeWithHundredths(endMs),
-                FormatTimeWithHundredths(resultMs), FormatTimeWithHundredths(totalMs));
-        }
-
-        private void TrimSlider_PropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
-        {
-            try
-            {
-                if (!_isVideoLoaded || _isClosedCleanly || _isProgrammaticTrimChange) return;
-
-                if (e.Property.Name == "Value" && e.NewValue is double)
-                {
-                    _isProgrammaticTrimChange = true;
-                    try
-                    {
-                        // Enforce minimum gap between start and end (min 100ms or 0.1%)
-                        double minGapPercent = (_mediaPlayer != null && _mediaPlayer.Length > 0) ? (100.0 / _mediaPlayer.Length * 100.0) : 0.2;
-                        if (minGapPercent < 0.1) minGapPercent = 0.1;
-                        if (TrimStartSlider.Value >= TrimEndSlider.Value - minGapPercent)
-                        {
-                            if (ReferenceEquals(sender, TrimStartSlider))
-                                TrimStartSlider.Value = Math.Max(0, TrimEndSlider.Value - minGapPercent);
-                            else
-                                TrimEndSlider.Value = Math.Min(100, TrimStartSlider.Value + minGapPercent);
-                        }
-
-                        UpdateTrimHighlight();
-                        UpdateTrimTimeLabels();
-
-                        if (_mediaPlayer != null && _mediaPlayer.Length > 0)
-                        {
-                            double activeValue = ReferenceEquals(sender, TrimEndSlider) ? TrimEndSlider.Value : TrimStartSlider.Value;
-                            long previewTimeMs = (long)(activeValue / 100.0 * _mediaPlayer.Length);
-
-                            _lastTrimChangeTime = DateTime.Now;
-                            _lastTrimValue = activeValue;
-                            _trimSeekPending = true;
-
-                            VideoSlider.Value = activeValue;
-                            TxtCurrentTime.Text = FormatTimeWithHundredths(previewTimeMs);
-                        }
-                    }
-                    finally
-                    {
-                        _isProgrammaticTrimChange = false;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write($"TrimSlider error: {ex}");
-            }
-        }
-
-        /// <summary>«Початок тут» / «Кінець тут»: межа виділення — на поточному кадрі.</summary>
-        private void BtnSetStartHere_Click(object? sender, RoutedEventArgs e)
-        {
-            double v = VideoSlider.Value;
-            if (v >= TrimEndSlider.Value) TrimEndSlider.Value = 100;
-            TrimStartSlider.Value = Math.Min(v, 99.5);
-        }
-
-        private void BtnSetEndHere_Click(object? sender, RoutedEventArgs e)
-        {
-            double v = VideoSlider.Value;
-            if (v <= TrimStartSlider.Value) TrimStartSlider.Value = 0;
-            TrimEndSlider.Value = Math.Max(v, 0.5);
-        }
-
-        private void BtnRewind5_Click(object? sender, RoutedEventArgs e)
-        {
-            if (_mediaPlayer != null && _mediaPlayer.Length > 0)
-            {
-                EnsurePlayerReadyForPlayback();
-                long newTime = Math.Max(0, _mediaPlayer.Time - 5000);
-                _mediaPlayer.Time = newTime;
-                VideoSlider.Value = (double)newTime / _mediaPlayer.Length * 100.0;
-                TxtCurrentTime.Text = FormatTimeWithHundredths(newTime);
-            }
-        }
-
-        private void BtnForward5_Click(object? sender, RoutedEventArgs e)
-        {
-            if (_mediaPlayer != null && _mediaPlayer.Length > 0)
-            {
-                EnsurePlayerReadyForPlayback();
-                long newTime = Math.Min(_mediaPlayer.Length, _mediaPlayer.Time + 5000);
-                _mediaPlayer.Time = newTime;
-                VideoSlider.Value = (double)newTime / _mediaPlayer.Length * 100.0;
-                TxtCurrentTime.Text = FormatTimeWithHundredths(newTime);
-            }
-        }
-
-        private void BtnPreviewTrim_Click(object? sender, RoutedEventArgs e)
-        {
-            try
-            {
-                if (!_isVideoLoaded || _mediaPlayer == null || _mediaPlayer.Length <= 0) return;
-
-                EnsurePlayerReadyForPlayback();
-
-                long startMs = (long)(TrimStartSlider.Value / 100.0 * _mediaPlayer.Length);
-                long endMs = (long)(TrimEndSlider.Value / 100.0 * _mediaPlayer.Length);
-
-                if (!_isCutoutMode)
-                {
-                    _mediaPlayer.Time = startMs;
-                }
-                else
-                {
-                    // For cutout preview, seek 1.5 seconds before the cut if possible to preview the splice transition
-                    long previewStart = Math.Max(0, startMs - 1500);
-                    _mediaPlayer.Time = previewStart;
-                }
-
-                _mediaPlayer.Play();
-                MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Pause;
-            }
-            catch (Exception ex)
-            {
-                AppLog.Write($"PreviewTrim error: {ex}");
-            }
-        }
+        private void BtnRewind5_Click(object? sender, RoutedEventArgs e) => SeekTo(CurrentMs - 5000, keepPlaying: true);
+        private void BtnForward5_Click(object? sender, RoutedEventArgs e) => SeekTo(CurrentMs + 5000, keepPlaying: true);
 
         private void BtnPlayPause_Click(object? sender, RoutedEventArgs e)
         {
@@ -707,38 +466,19 @@ namespace ScreenShot_One_Avalonia
                 {
                     _mediaPlayer.Pause();
                     MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
+                    return;
                 }
-                else
+                EnsurePlayerReadyForPlayback();
+                long total = _mediaPlayer.Length;
+                long current = _mediaPlayer.Time;
+                if (current >= total - 250 || current < 0)
                 {
-                    EnsurePlayerReadyForPlayback();
-
-                    long total = _mediaPlayer.Length;
-                    long current = _mediaPlayer.Time;
-
-                    if (BtnTrimMode.IsChecked == true)
-                    {
-                        long startMs = (long)(TrimStartSlider.Value / 100.0 * total);
-                        long endMs = (long)(TrimEndSlider.Value / 100.0 * total);
-                        if (current >= endMs - 200 || current < startMs)
-                        {
-                            _mediaPlayer.Time = startMs;
-                            VideoSlider.Value = (double)startMs / total * 100.0;
-                            TxtCurrentTime.Text = FormatTimeWithHundredths(startMs);
-                        }
-                    }
-                    else
-                    {
-                        if (current >= total - 250 || current < 0)
-                        {
-                            _mediaPlayer.Time = 0;
-                            VideoSlider.Value = 0;
-                            TxtCurrentTime.Text = "00:00.00";
-                        }
-                    }
-
-                    _mediaPlayer.Play();
-                    MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Pause;
+                    _mediaPlayer.Time = 0;
+                    Timeline.PositionMs = 0;
+                    TxtCurrentTime.Text = "00:00.00";
                 }
+                _mediaPlayer.Play();
+                MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Pause;
             }
             catch (Exception ex)
             {
@@ -746,320 +486,318 @@ namespace ScreenShot_One_Avalonia
             }
         }
 
-        private void BtnTrimMode_IsCheckedChanged(object? sender, RoutedEventArgs e)
+        // ---- Виділення й вирізки (3.5.0) ----
+
+        /// <summary>«Початок тут» / «Кінець тут»: межа виділення — на поточному кадрі.</summary>
+        private void BtnSetStartHere_Click(object? sender, RoutedEventArgs e)
         {
+            double t = CurrentMs;
+            if (t >= Timeline.SelectionEndMs) Timeline.SelectionEndMs = Timeline.DurationMs;
+            Timeline.SelectionStartMs = Math.Min(t, Timeline.DurationMs - VideoCutPlan.MinPieceMs);
+        }
+
+        private void BtnSetEndHere_Click(object? sender, RoutedEventArgs e)
+        {
+            double t = CurrentMs;
+            if (t <= Timeline.SelectionStartMs) Timeline.SelectionStartMs = 0;
+            Timeline.SelectionEndMs = Math.Max(t, VideoCutPlan.MinPieceMs);
+        }
+
+        private bool SelectionIsWholeVideo =>
+            Timeline.SelectionStartMs <= VideoCutPlan.MinPieceMs && Timeline.SelectionEndMs >= Timeline.DurationMs - VideoCutPlan.MinPieceMs;
+
+        private void BtnCutSelection_Click(object? sender, RoutedEventArgs e)
+        {
+            if (!_isVideoLoaded || _isApplying) return;
+            if (SelectionIsWholeVideo) { ShowToast(Loc.T("VEditor_SelectFirst")); return; }
+            if (!_plan.AddCut(Timeline.SelectionStartMs, Timeline.SelectionEndMs)) { ShowToast(Loc.T("VEditor_CutTooMuch")); return; }
+            ResetSelection();
+        }
+
+        private void BtnTrimEdges_Click(object? sender, RoutedEventArgs e)
+        {
+            if (!_isVideoLoaded || _isApplying) return;
+            if (SelectionIsWholeVideo) { ShowToast(Loc.T("VEditor_SelectFirst")); return; }
+            if (!_plan.TrimEdges(Timeline.SelectionStartMs, Timeline.SelectionEndMs)) { ShowToast(Loc.T("VEditor_CutTooMuch")); return; }
+            ResetSelection();
+        }
+
+        private void BtnUndoCut_Click(object? sender, RoutedEventArgs e) => _plan.Undo();
+
+        /// <summary>Після вирізання — виділення знову на всю довжину (готове до наступного фрагмента).</summary>
+        private void ResetSelection()
+        {
+            Timeline.SelectionStartMs = 0;
+            Timeline.SelectionEndMs = Timeline.DurationMs;
+            _dragStartSnapshot = (0, Timeline.DurationMs);
+        }
+
+        private void OnPlanChanged()
+        {
+            Timeline.Cuts = _plan.Cuts.ToList();
+            BtnUndoCut.IsEnabled = _plan.CanUndo;
+            CutsPanel.IsVisible = _plan.HasCuts;
+
+            CutChips.Children.Clear();
+            for (int i = 0; i < _plan.Cuts.Count; i++)
+            {
+                var (s, e) = _plan.Cuts[i];
+                int index = i;
+                var close = new Button
+                {
+                    Classes = { "Basic" }, Padding = new Thickness(2), MinHeight = 0, MinWidth = 0, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+                    Content = new Material.Icons.Avalonia.MaterialIcon { Kind = Material.Icons.MaterialIconKind.Close, Width = 14, Height = 14, Foreground = ThemeBrush("MutedTextBrush") },
+                };
+                ToolTip.SetTip(close, Loc.T("VEditor_RestoreCutTip"));
+                close.Click += (_, _) => _plan.RemoveCut(index);
+                var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 4 };
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"{VideoCutPlan.Format(s)} – {VideoCutPlan.Format(e)}", FontSize = 12, FontWeight = FontWeight.SemiBold,
+                    VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Classes = { "MonoTime" },
+                });
+                row.Children.Add(close);
+                CutChips.Children.Add(new Border
+                {
+                    Child = row, Background = ThemeBrush("PanelBrush"), BorderBrush = ThemeBrush("DangerBrush"), BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8), Padding = new Thickness(9, 2, 4, 2), Margin = new Thickness(0, 2, 6, 2),
+                });
+            }
+
+            TxtResultSummary.Inlines = new InlineCollection
+            {
+                new Run(Loc.T("VEditor_NewVideo") + " ") { Foreground = ThemeBrush("MutedTextBrush") },
+                new Run(VideoCutPlan.Format(_plan.ResultDurationMs)[..5]) { FontWeight = FontWeight.Bold },
+                new Run(" " + Loc.F("VEditor_Instead", VideoCutPlan.Format(_plan.DurationMs)[..5])) { Foreground = ThemeBrush("MutedTextBrush") },
+            };
+        }
+
+        /// <summary>«Переглянути»: з початку, вирізане пропускається (див. Timer_Tick).</summary>
+        private void BtnPreviewCuts_Click(object? sender, RoutedEventArgs e)
+        {
+            if (!_isVideoLoaded || _mediaPlayer == null) return;
+            EnsurePlayerReadyForPlayback();
+            double start = _plan.KeptSegments().FirstOrDefault().Start;
+            _mediaPlayer.Time = (long)start;
+            _mediaPlayer.Play();
+            MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Pause;
+        }
+
+        private async void BtnApplyCuts_Click(object? sender, RoutedEventArgs e) => await ApplyCutsAsync();
+
+        /// <summary>
+        /// «Застосувати»: усі вирізки — одним проходом ffmpeg (залишені шматки склеюються concat), файл замінюється,
+        /// відео перезавантажується вже обрізаним, чернетка — чиста. true — застосовано.
+        /// </summary>
+        private async Task<bool> ApplyCutsAsync()
+        {
+            if (!_plan.HasCuts || _isApplying || _mediaPlayer == null) return false;
+            if (!await GifExport.EnsureAvailableAsync(this)) return false;
+            _isApplying = true;
+            SetBusy(true);
+            ShowToast(Loc.T("VEditor_Cutting"));
+
+            var kept = _plan.KeptSegments();
+            string directory = Path.GetDirectoryName(_sourceFile) ?? "";
+            string outputPath = Path.Combine(directory, $"{Path.GetFileNameWithoutExtension(_sourceFile)}_cut_{DateTime.Now:HHmmssfff}{Path.GetExtension(_sourceFile)}");
+
+            // Від'єднуємо відео від плеєра, щоб VLC відпустив файл
+            _timer?.Stop();
+            _isVideoLoaded = false;
             try
             {
-                bool isTrim = BtnTrimMode.IsChecked == true;
-                TrimPanel.IsVisible = isTrim;
-                // Межі обрізки показує смуга TrimBar у панелі; основна шкала лишається звичайною (для перемотки)
+                if (_mediaPlayer.IsPlaying) _mediaPlayer.Stop();
+                var oldMedia = _mediaPlayer.Media;
+                _mediaPlayer.Media = null;
+                oldMedia?.Dispose();
+            }
+            catch (Exception exDetach) { AppLog.Write($"VLC detach error: {exDetach.Message}"); }
+            await Task.Delay(150);
 
-                if (isTrim)
+            try
+            {
+                await Task.Run(async () =>
                 {
-                    // Увімкнена обрізка — кнопка в кольорі акценту (токени теми, без жорстких кольорів)
-                    BtnTrimMode.Background = ThemeBrush("ActiveToolBrush");
-                    BtnTrimMode.BorderBrush = ThemeBrush("AccentBrush");
-                    BtnTrimMode.BorderThickness = new Thickness(1.5);
-                    if (TxtBtnTrimMode != null)
+                    // ffmpeg вбудований у програму (Windows — ffmpeg.exe поруч, Mac — усередині .app)
+                    string ffmpeg = GifExport.FindFfmpeg() ?? throw new FileNotFoundException(Loc.T("Ffmpeg_MissingTitle"));
+                    bool hasAudio = await HasAudioAsync(ffmpeg, _sourceFile);
+                    var psi = new ProcessStartInfo
                     {
-                        TxtBtnTrimMode.Text = Loc.T("VEditor_TrimOn");
-                        TxtBtnTrimMode.Foreground = ThemeBrush("AccentBrush");
+                        FileName = ffmpeg,
+                        Arguments = VideoCutPlan.BuildFfmpegArgs(_sourceFile, outputPath, kept, hasAudio),
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                        RedirectStandardError = true,
+                    };
+                    AppLog.Write($"[Video] вирізки: {_plan.Cuts.Count}, шматків лишається {kept.Count}, звук {hasAudio}");
+                    using (var process = Process.Start(psi))
+                    {
+                        string err = process != null ? await process.StandardError.ReadToEndAsync() : "";
+                        if (process != null) await process.WaitForExitAsync();
+                        if (process == null || process.ExitCode != 0)
+                        {
+                            try { if (File.Exists(outputPath)) File.Delete(outputPath); } catch (Exception logEx) { AppLog.Warn(logEx); }
+                            throw new InvalidOperationException($"FFmpeg повернув помилку {process?.ExitCode}: {err[Math.Max(0, err.Length - 600)..]}");
+                        }
                     }
 
-
-                    SetTrimMode(false);
-                    ToolTip.SetTip(BtnSave, Loc.T("VEditor_TrimSaveTip"));
-                }
-                else
-                {
-                    BtnTrimMode.Background = Brushes.Transparent;
-                    BtnTrimMode.BorderBrush = Brushes.Transparent;
-                    BtnTrimMode.BorderThickness = new Thickness(0);
-                    if (TxtBtnTrimMode != null)
+                    // Заміна файла з повторами (VLC може ще кілька мс тримати його)
+                    bool replaced = false;
+                    for (int retry = 0; retry < 10; retry++)
                     {
-                        TxtBtnTrimMode.Text = Loc.T("VEditor_Trim");
-                        TxtBtnTrimMode.Foreground = null;
+                        try
+                        {
+                            if (File.Exists(_sourceFile)) File.Delete(_sourceFile);
+                            File.Move(outputPath, _sourceFile);
+                            replaced = true;
+                            break;
+                        }
+                        catch (IOException) when (retry < 9)
+                        {
+                            await Task.Delay(150);
+                        }
                     }
+                    if (!replaced) throw new IOException(Loc.T("VEditor_FileLocked"));
+                });
 
-                    TxtBtnSave.Text = Loc.T("Common_Save");
-                    ToolTip.SetTip(BtnSave, Loc.T("VEditor_SaveVideo"));
-                }
+                await ReloadVideoAsync();
+                _isVideoKept = true; // обрізаний запис користувач явно лишає
+                ShowToast(Loc.T("VEditor_CutsApplied"));
+                return true;
             }
             catch (Exception ex)
             {
-                AppLog.Write($"BtnTrimMode_IsCheckedChanged error: {ex}");
+                await ShowErrorDialog(Loc.T("VEditor_ErrSaveTrim"), ex);
+                try { await ReloadVideoAsync(keepPlan: true); } catch (Exception logEx) { AppLog.Warn(logEx); }
+                return false;
+            }
+            finally
+            {
+                _isApplying = false;
+                SetBusy(false);
             }
         }
 
-        private void BtnCancelTrim_Click(object? sender, RoutedEventArgs e)
+        private static async Task<bool> HasAudioAsync(string ffmpeg, string file)
         {
-            _isProgrammaticTrimChange = true;
-            TrimStartSlider.Value = 0;
-            TrimEndSlider.Value = 100;
-            BtnTrimMode.IsChecked = false;
-            _isProgrammaticTrimChange = false;
-            SetTrimMode(false);
+            try
+            {
+                var probe = new ProcessStartInfo { FileName = ffmpeg, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+                probe.ArgumentList.Add("-i");
+                probe.ArgumentList.Add(file);
+                using var p = Process.Start(probe);
+                if (p == null) return false;
+                string output = await p.StandardError.ReadToEndAsync();
+                await p.WaitForExitAsync();
+                return output.Contains("Audio:", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write($"Audio probe failed: {ex.Message}");
+                return false;
+            }
         }
 
-        private async void BtnSave_Click(object? sender, RoutedEventArgs e)
+        /// <summary>Відкрити файл у плеєрі заново (після «Застосувати» або помилки).</summary>
+        private async Task ReloadVideoAsync(bool keepPlan = false)
+        {
+            if (_libVLC == null || _mediaPlayer == null || !File.Exists(_sourceFile)) return;
+            if (VideoPlayer.MediaPlayer == null) VideoPlayer.MediaPlayer = _mediaPlayer;
+            VlcShared.ReplaceMedia(_mediaPlayer, new LibVLCSharp.Shared.Media(_libVLC, _sourceFile, FromType.FromPath));
+            _mediaPlayer.Play();
+            for (int i = 0; i < 25 && (_mediaPlayer.Length <= 0 || !_mediaPlayer.IsPlaying); i++) await Task.Delay(50);
+            await Task.Delay(150);
+            _mediaPlayer.Pause();
+            _mediaPlayer.Time = 0;
+            MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
+            _isVideoLoaded = true;
+            if (!keepPlan) ResetPlanForLoadedVideo();
+            TxtCurrentTime.Text = "00:00.00";
+            Timeline.PositionMs = 0;
+            _timer?.Start();
+        }
+
+        private void SetBusy(bool busy)
+        {
+            foreach (var b in new Control[] { BtnDone, BtnUpload, BtnGif, BtnApplyCuts, BtnCutSelection, BtnTrimEdges })
+                b.IsEnabled = !busy;
+            BtnUndoCut.IsEnabled = !busy && _plan.CanUndo;
+        }
+
+        /// <summary>
+        /// Є незастосовані вирізки, а користувач іде далі (Google Диск, GIF): «Так» — застосувати, «Ні» — без них.
+        /// false — скасовано (або застосувати не вдалось).
+        /// </summary>
+        private async Task<bool> ResolvePendingCutsAsync()
+        {
+            if (!_plan.HasCuts) return true;
+            var box = MessageBoxManager.GetMessageBoxStandard(Loc.T("VEditor_PendingTitle"), Loc.F("VEditor_PendingExport", _plan.Cuts.Count),
+                MsBox.Avalonia.Enums.ButtonEnum.YesNoCancel, MsBox.Avalonia.Enums.Icon.Question);
+            var answer = await box.ShowWindowDialogAsync(this);
+            if (answer == MsBox.Avalonia.Enums.ButtonResult.Yes) return await ApplyCutsAsync();
+            return answer == MsBox.Avalonia.Enums.ButtonResult.No;
+        }
+
+        private async Task AskPendingCutsBeforeCloseAsync()
+        {
+            var box = MessageBoxManager.GetMessageBoxStandard(Loc.T("VEditor_PendingTitle"), Loc.F("VEditor_PendingClose", _plan.Cuts.Count),
+                MsBox.Avalonia.Enums.ButtonEnum.YesNoCancel, MsBox.Avalonia.Enums.Icon.Question);
+            var answer = await box.ShowWindowDialogAsync(this);
+            if (answer == MsBox.Avalonia.Enums.ButtonResult.Cancel || answer == MsBox.Avalonia.Enums.ButtonResult.None) return;
+            if (answer == MsBox.Avalonia.Enums.ButtonResult.Yes && !await ApplyCutsAsync()) return;
+            _cutsDecided = true;
+            Close();
+        }
+
+        /// <summary>«Готово»: залишити відео й закрити редактор (незастосовані вирізки — спершу питання в Closing).</summary>
+        private void BtnDone_Click(object? sender, RoutedEventArgs e)
         {
             _isVideoKept = true;
-
-            BtnSave.IsEnabled = false;
-            BtnUpload.IsEnabled = false;
-
-            await Task.Delay(100);
-
-            if (BtnTrimMode.IsChecked == true && (TrimStartSlider.Value > 0.05 || TrimEndSlider.Value < 99.95))
-            {
-                if (!await GifExport.EnsureAvailableAsync(this))
-                {
-                    BtnSave.IsEnabled = true;
-                    BtnUpload.IsEnabled = true;
-                    return;
-                }
-                ShowToast(Loc.T("VEditor_Trimming"));
-                if (_mediaPlayer == null)
-                {
-                    BtnSave.IsEnabled = true;
-                    BtnUpload.IsEnabled = true;
-                    return;
-                }
-
-                long totalDurationMs = _mediaPlayer.Length;
-                long startMs = (long)(TrimStartSlider.Value / 100.0 * totalDurationMs);
-                long endMs = (long)(TrimEndSlider.Value / 100.0 * totalDurationMs);
-                long durationMs = endMs - startMs;
-
-                string directory = Path.GetDirectoryName(_sourceFile) ?? "";
-                string ext = Path.GetExtension(_sourceFile);
-                string name = Path.GetFileNameWithoutExtension(_sourceFile);
-                string outputPath = Path.Combine(directory, $"{name}_trimmed_{DateTime.Now:HHmmssfff}{ext}");
-
-                // Detach media cleanly before running FFmpeg so VLC releases any file locks
-                _timer?.Stop();
-                _isVideoLoaded = false;
-                try
-                {
-                    if (_mediaPlayer.IsPlaying) _mediaPlayer.Stop();
-                    var oldMedia = _mediaPlayer.Media;
-                    _mediaPlayer.Media = null;
-                    oldMedia?.Dispose();
-                }
-                catch (Exception exDetach)
-                {
-                    AppLog.Write($"VLC detach error: {exDetach.Message}");
-                }
-
-                await Task.Delay(150);
-
-                try
-                {
-                    await Task.Run(async () =>
-                    {
-                        await Task.Delay(100);
-
-                        // ffmpeg вбудований у програму (Windows — ffmpeg.exe поруч, Mac — усередині .app).
-                        // Раніше за його відсутності тут мовчки завантажувався ffmpeg з інтернету (Xabe.FFmpeg.Downloader).
-                        string ffmpegExecutable = GifExport.FindFfmpeg()
-                            ?? throw new FileNotFoundException(Loc.T("Ffmpeg_MissingTitle"));
-
-                        // Detect audio stream to build safe encoding arguments
-                        bool hasAudio = false;
-                        try
-                        {
-                            var probeInfo = new ProcessStartInfo
-                            {
-                                FileName = ffmpegExecutable,
-                                Arguments = $"-i \"{_sourceFile}\"",
-                                RedirectStandardError = true,
-                                UseShellExecute = false,
-                                CreateNoWindow = true
-                            };
-                            using (var probeProc = Process.Start(probeInfo))
-                            {
-                                if (probeProc != null)
-                                {
-                                    string probeOut = await probeProc.StandardError.ReadToEndAsync();
-                                    await probeProc.WaitForExitAsync();
-                                    hasAudio = probeOut.Contains("Audio:", StringComparison.OrdinalIgnoreCase);
-                                }
-                            }
-                        }
-                        catch (Exception exProbe)
-                        {
-                            AppLog.Write($"Audio probe failed: {exProbe.Message}");
-                        }
-
-                        string args;
-                        if (!_isCutoutMode)
-                        {
-                            string startStr = TimeSpan.FromMilliseconds(startMs).ToString(@"hh\:mm\:ss\.fff");
-                            string durationStr = TimeSpan.FromMilliseconds(durationMs).ToString(@"hh\:mm\:ss\.fff");
-                            if (hasAudio)
-                            {
-                                args = $"-y -ss {startStr} -i \"{_sourceFile}\" -t {durationStr} -c:v libx264 -preset veryfast -crf 18 -c:a aac -avoid_negative_ts make_zero \"{outputPath}\"";
-                            }
-                            else
-                            {
-                                args = $"-y -ss {startStr} -i \"{_sourceFile}\" -t {durationStr} -c:v libx264 -preset veryfast -crf 18 -avoid_negative_ts make_zero \"{outputPath}\"";
-                            }
-                        }
-                        else
-                        {
-                            // Cutout mode
-                            if (startMs <= 200)
-                            {
-                                long remDuration = totalDurationMs - endMs;
-                                string startStr = TimeSpan.FromMilliseconds(endMs).ToString(@"hh\:mm\:ss\.fff");
-                                string durStr = TimeSpan.FromMilliseconds(remDuration).ToString(@"hh\:mm\:ss\.fff");
-                                if (hasAudio)
-                                    args = $"-y -ss {startStr} -i \"{_sourceFile}\" -t {durStr} -c:v libx264 -preset veryfast -crf 18 -c:a aac -avoid_negative_ts make_zero \"{outputPath}\"";
-                                else
-                                    args = $"-y -ss {startStr} -i \"{_sourceFile}\" -t {durStr} -c:v libx264 -preset veryfast -crf 18 -avoid_negative_ts make_zero \"{outputPath}\"";
-                            }
-                            else if (endMs >= totalDurationMs - 200)
-                            {
-                                string durStr = TimeSpan.FromMilliseconds(startMs).ToString(@"hh\:mm\:ss\.fff");
-                                if (hasAudio)
-                                    args = $"-y -ss 00:00:00.000 -i \"{_sourceFile}\" -t {durStr} -c:v libx264 -preset veryfast -crf 18 -c:a aac -avoid_negative_ts make_zero \"{outputPath}\"";
-                                else
-                                    args = $"-y -ss 00:00:00.000 -i \"{_sourceFile}\" -t {durStr} -c:v libx264 -preset veryfast -crf 18 -avoid_negative_ts make_zero \"{outputPath}\"";
-                            }
-                            else
-                            {
-                                string s1 = (startMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-                                string s2 = (endMs / 1000.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-
-                                if (hasAudio)
-                                {
-                                    string filter = $"[0:v]trim=end={s1},setpts=PTS-STARTPTS[v1]; [0:v]trim=start={s2},setpts=PTS-STARTPTS[v2]; [0:a]atrim=end={s1},asetpts=PTS-STARTPTS[a1]; [0:a]atrim=start={s2},asetpts=PTS-STARTPTS[a2]; [v1][a1][v2][a2]concat=n=2:v=1:a=1[v][a]";
-                                    args = $"-y -i \"{_sourceFile}\" -filter_complex \"{filter}\" -map \"[v]\" -map \"[a]\" -c:v libx264 -preset veryfast -crf 18 -c:a aac \"{outputPath}\"";
-                                }
-                                else
-                                {
-                                    string filter = $"[0:v]trim=end={s1},setpts=PTS-STARTPTS[v1]; [0:v]trim=start={s2},setpts=PTS-STARTPTS[v2]; [v1][v2]concat=n=2:v=1:a=0[v]";
-                                    args = $"-y -i \"{_sourceFile}\" -filter_complex \"{filter}\" -map \"[v]\" -c:v libx264 -preset veryfast -crf 18 \"{outputPath}\"";
-                                }
-                            }
-                        }
-
-                        var processInfo = new ProcessStartInfo
-                        {
-                            FileName = ffmpegExecutable,
-                            Arguments = args,
-                            CreateNoWindow = true,
-                            UseShellExecute = false
-                        };
-
-                        using (var process = Process.Start(processInfo))
-                        {
-                            if (process != null) await process.WaitForExitAsync();
-                            if (process == null || process.ExitCode != 0)
-                            {
-                                throw new InvalidOperationException($"FFmpeg повернув помилку {process?.ExitCode}");
-                            }
-                        }
-
-                        // Replace _sourceFile with retry policy for file lock release
-                        bool replaced = false;
-                        for (int retry = 0; retry < 10; retry++)
-                        {
-                            try
-                            {
-                                if (File.Exists(_sourceFile)) File.Delete(_sourceFile);
-                                File.Move(outputPath, _sourceFile);
-                                replaced = true;
-                                break;
-                            }
-                            catch (IOException) when (retry < 9)
-                            {
-                                await Task.Delay(150);
-                            }
-                        }
-
-                        if (!replaced)
-                        {
-                            throw new IOException(Loc.T("VEditor_FileLocked"));
-                        }
-                    });
-
-                    // Seamlessly reload the new trimmed video back into the player!
-                    if (_libVLC != null && _mediaPlayer != null)
-                    {
-                        if (VideoPlayer.MediaPlayer == null)
-                        {
-                            VideoPlayer.MediaPlayer = _mediaPlayer;
-                        }
-
-                        var newMedia = new LibVLCSharp.Shared.Media(_libVLC, _sourceFile, FromType.FromPath);
-                        VlcShared.ReplaceMedia(_mediaPlayer, newMedia);
-                        _mediaPlayer.Play();
-
-                        for (int i = 0; i < 25 && (_mediaPlayer.Length <= 0 || !_mediaPlayer.IsPlaying); i++)
-                        {
-                            await Task.Delay(50);
-                        }
-                        await Task.Delay(150);
-
-                        _mediaPlayer.Pause();
-                        _mediaPlayer.Time = 0;
-                        MainPlayIcon.Kind = Material.Icons.MaterialIconKind.Play;
-
-                        _isVideoLoaded = true;
-
-                        _isProgrammaticTrimChange = true;
-                        TrimStartSlider.Value = 0;
-                        TrimEndSlider.Value = 100;
-                        VideoSlider.Value = 0;
-                        _isProgrammaticTrimChange = false;
-
-                        UpdateTrimHighlight();
-                        UpdateTrimTimeLabels();
-
-                        _timer?.Start();
-
-                        // Обрізку застосовано — виходимо з режиму обрізки, щоб одразу було видно результат
-                        BtnTrimMode.IsChecked = false;
-                        ShowToast(Loc.T("VEditor_TrimApplied"));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    await ShowErrorDialog(Loc.T("VEditor_ErrSaveTrim"), ex);
-                    try
-                    {
-                        if (_libVLC != null && _mediaPlayer != null && File.Exists(_sourceFile))
-                        {
-                            VlcShared.ReplaceMedia(_mediaPlayer, new LibVLCSharp.Shared.Media(_libVLC, _sourceFile, FromType.FromPath));
-                            _isVideoLoaded = true;
-                            _timer?.Start();
-                        }
-                    }
-                    catch (Exception logEx) { AppLog.Warn(logEx); }
-                }
-                finally
-                {
-                    BtnSave.IsEnabled = true;
-                    BtnUpload.IsEnabled = true;
-                }
-            }
-            else
-            {
-                // When trim sliders are not moved, "Зберегти" saves/finalizes and closes the editor
-                ShowToast(Loc.T("VEditor_VideoSaved"));
-                CleanUpVlcBackground();
-                await Task.Delay(400);
-                this.Close();
-            }
+            if (!_plan.HasCuts) ShowToast(Loc.T("VEditor_VideoSaved"));
+            Close();
         }
+
+        private void OnEditorKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (!_isVideoLoaded) return;
+            bool primary = OperatingSystem.IsMacOS() ? e.KeyModifiers.HasFlag(KeyModifiers.Meta) : e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            switch (e.Key)
+            {
+                case Key.Space when e.KeyModifiers == KeyModifiers.None: BtnPlayPause_Click(this, new RoutedEventArgs()); break;
+                case Key.I when e.KeyModifiers == KeyModifiers.None: BtnSetStartHere_Click(this, new RoutedEventArgs()); break;
+                case Key.O when e.KeyModifiers == KeyModifiers.None: BtnSetEndHere_Click(this, new RoutedEventArgs()); break;
+                case Key.Delete or Key.Back when e.KeyModifiers == KeyModifiers.None: BtnCutSelection_Click(this, new RoutedEventArgs()); break;
+                case Key.Left when e.KeyModifiers == KeyModifiers.None: BtnRewind5_Click(this, new RoutedEventArgs()); break;
+                case Key.Right when e.KeyModifiers == KeyModifiers.None: BtnForward5_Click(this, new RoutedEventArgs()); break;
+                case Key.Z when primary: _plan.Undo(); break;
+                default: return;
+            }
+            e.Handled = true;
+        }
+
+        // ---- Для самоперевірки в CI ----
+
+        /// <summary>Виділити фрагмент у відсотках тривалості.</summary>
+        internal void SelfTestSelect(double startPercent, double endPercent)
+        {
+            Timeline.SelectionStartMs = Timeline.DurationMs * startPercent / 100.0;
+            Timeline.SelectionEndMs = Timeline.DurationMs * endPercent / 100.0;
+        }
+
+        internal int CutCount => _plan.Cuts.Count;
+        internal string ResultSummaryText => string.Concat(TxtResultSummary.Inlines?.OfType<Run>().Select(r => r.Text) ?? Array.Empty<string>());
+        internal bool IsApplying => _isApplying;
+
+        /// <summary>Відкинути незастосовані вирізки (без питань).</summary>
+        internal void DiscardCuts() => _plan.Reset(_plan.DurationMs);
 
         private async void BtnUpload_Click(object? sender, RoutedEventArgs e)
         {
             if (!await UploadConsent.ConfirmAsync(this)) return;
+            if (!await ResolvePendingCutsAsync()) return;
             _isVideoKept = true;
 
-            BtnSave.IsEnabled = false;
+            BtnDone.IsEnabled = false;
             BtnUpload.IsEnabled = false;
 
             ShowToast(Loc.T("VEditor_PreparingUpload"));
@@ -1089,7 +827,7 @@ namespace ScreenShot_One_Avalonia
                 else
                 {
                     ShowToast(Loc.T("VEditor_EmptyLink"));
-                    BtnSave.IsEnabled = true;
+                    BtnDone.IsEnabled = true;
                     BtnUpload.IsEnabled = true;
                 }
             }
@@ -1097,7 +835,7 @@ namespace ScreenShot_One_Avalonia
             {
                 await ShowErrorDialog(Loc.T("VEditor_ErrDrive"), ex);
                 ShowToast(Loc.T("VEditor_UploadError"));
-                BtnSave.IsEnabled = true;
+                BtnDone.IsEnabled = true;
                 BtnUpload.IsEnabled = true;
             }
         }
@@ -1107,6 +845,7 @@ namespace ScreenShot_One_Avalonia
         {
             if (string.IsNullOrEmpty(_sourceFile) || !File.Exists(_sourceFile)) return;
             if (!await GifExport.EnsureAvailableAsync(this)) return;
+            if (!await ResolvePendingCutsAsync()) return;
             try
             {
                 var options = new Avalonia.Platform.Storage.FilePickerSaveOptions

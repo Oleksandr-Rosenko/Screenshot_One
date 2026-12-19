@@ -253,8 +253,9 @@ namespace ScreenShot_One_Avalonia
         private static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
 
         /// <summary>
-        /// Самоперевірка відеоредактора (SO_SELFTEST_VEDITOR=шлях до відео, Windows): справжні кліки мишею по «Обрізати»
-        /// після паузи, за яку з'являється підказка. Спершу зі старим розміщенням підказки (біля курсора), потім з новим (над кнопкою).
+        /// Самоперевірка відеоредактора (SO_SELFTEST_VEDITOR=шлях до відео): завантаження, дві вирізки + «Застосувати»;
+        /// на Windows ще справжні кліки мишею по «Вирізати фрагмент» після паузи, за яку з'являється підказка
+        /// (спершу з підказкою біля курсора, потім — над кнопкою, як у програмі).
         /// </summary>
         private static async System.Threading.Tasks.Task RunVideoEditorSelfTestAsync(string videoPath)
         {
@@ -280,10 +281,11 @@ namespace ScreenShot_One_Avalonia
                 {
                     var (pt, before) = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        var b = w!.FindControl<Avalonia.Controls.Primitives.ToggleButton>("BtnTrimMode")!;
+                        w!.SelfTestSelect(10 + i * 20, 15 + i * 20); // щоразу новий фрагмент — кожен клік додає вирізку
+                        var b = w!.FindControl<Button>("BtnCutSelection")!;
                         if (placement is { } p) ToolTip.SetPlacement(b, p); else b.ClearValue(ToolTip.PlacementProperty);
                         var c = b.TranslatePoint(new Point(b.Bounds.Width / 2, b.Bounds.Height / 2), w!) ?? default;
-                        return (w!.PointToScreen(c), b.IsChecked == true);
+                        return (w!.PointToScreen(c), w!.CutCount);
                     });
                     SetCursorPos(pt.X + 1, pt.Y + 1);
                     await System.Threading.Tasks.Task.Delay(100);
@@ -292,15 +294,16 @@ namespace ScreenShot_One_Avalonia
                     mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); // LEFTDOWN
                     mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); // LEFTUP
                     await System.Threading.Tasks.Task.Delay(700);
-                    bool after = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
-                        w!.FindControl<Avalonia.Controls.Primitives.ToggleButton>("BtnTrimMode")!.IsChecked == true);
-                    if (after != before) ok++;
+                    int after = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => w!.CutCount);
+                    if (after > before) ok++;
                 }
                 return ok;
             }
 
             int oldPlacement = await ClicksAsync(Avalonia.Controls.PlacementMode.Pointer);
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => w!.DiscardCuts());
             int newPlacement = await ClicksAsync(null);
+            await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => w!.DiscardCuts()); // закриття без питання про вирізки
             AppLog.Write($"[SelfTest] кнопка обрізки: підказка біля курсора {oldPlacement}/3, над кнопкою {newPlacement}/3 — {newPlacement == 3}");
             await RunFlickerProbesAsync(w!);
             await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => w!.Close());
@@ -322,7 +325,10 @@ namespace ScreenShot_One_Avalonia
             AppLog.Write("[SelfTest] завершено");
         }
 
-        /// <summary>Вирізання шматка з середини (30–60 % → має лишитись ~70 % тривалості).</summary>
+        /// <summary>
+        /// Кілька вирізок за раз (3.5.0): 30–60 % і 70–80 % → «Застосувати» → має лишитись ~60 % тривалості.
+        /// Рядок журналу «вирізання з середини» — той самий, на нього чекає CI.
+        /// </summary>
         private static async System.Threading.Tasks.Task RunCutSelfTestAsync(VideoEditorWindow w, string videoPath)
         {
             try
@@ -330,28 +336,28 @@ namespace ScreenShot_One_Avalonia
                 double before = await VideoDurationAsync(videoPath);
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    w.FindControl<Avalonia.Controls.Primitives.ToggleButton>("BtnTrimMode")!.IsChecked = true;
-                    w.FindControl<Button>("BtnTrimModeCut")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                    w.FindControl<Slider>("TrimStartSlider")!.Value = 30;
-                    w.FindControl<Slider>("TrimEndSlider")!.Value = 60;
+                    foreach (var (s0, e0) in new[] { (30.0, 60.0), (70.0, 80.0) })
+                    {
+                        w.SelfTestSelect(s0, e0);
+                        w.FindControl<Button>("BtnCutSelection")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    }
                 });
-                await System.Threading.Tasks.Task.Delay(500);
-                string summary = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => w.FindControl<TextBlock>("TxtTrimStatusBanner")?.Text ?? "");
+                await System.Threading.Tasks.Task.Delay(300);
+                var (cuts, summary) = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => (w.CutCount, w.ResultSummaryText));
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
-                    w.FindControl<Button>("BtnConfirmTrim")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
-                // Після застосування редактор сам виходить з режиму обрізки
-                for (int i = 0; i < 60; i++)
+                    w.FindControl<Button>("BtnApplyCuts")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
+                // Після «Застосувати» чернетка порожня, відео перезавантажене
+                for (int i = 0; i < 120; i++)
                 {
                     await System.Threading.Tasks.Task.Delay(500);
-                    bool done = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
-                        w.FindControl<Avalonia.Controls.Primitives.ToggleButton>("BtnTrimMode")!.IsChecked != true);
+                    bool done = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => !w.IsApplying && w.CutCount == 0);
                     if (done) break;
                 }
                 await System.Threading.Tasks.Task.Delay(500);
                 double after = await VideoDurationAsync(videoPath);
-                double expected = before * 0.7;
-                bool ok = before > 0 && Math.Abs(after - expected) < 0.5;
-                AppLog.Write($"[SelfTest] вирізання з середини: «{summary}»; було {before:0.00} с, стало {after:0.00} с (очікується ~{expected:0.00}) — {ok}");
+                double expected = before * 0.6;
+                bool ok = before > 0 && cuts == 2 && Math.Abs(after - expected) < 0.5;
+                AppLog.Write($"[SelfTest] вирізання з середини: вирізок {cuts}, «{summary}»; було {before:0.00} с, стало {after:0.00} с (очікується ~{expected:0.00}) — {ok}");
             }
             catch (Exception ex) { AppLog.Error(ex, "Самоперевірка вирізання"); }
         }
@@ -379,8 +385,6 @@ namespace ScreenShot_One_Avalonia
             int total = 0;
             try
             {
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
-                    w.FindControl<Avalonia.Controls.Primitives.ToggleButton>("BtnTrimMode")!.IsChecked = false);
                 total += await FlickerProbe.RunAsync(w, "відеоредактор", shots);
 
                 // Те саме під час відтворення (саме відео не порівнюємо — воно й має змінюватись)
@@ -390,16 +394,21 @@ namespace ScreenShot_One_Avalonia
                 var moving = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => new Control?[]
                 {
                     w.FindControl<Control>("VideoPlayer"), w.FindControl<Control>("TxtCurrentTime"),
-                    w.FindControl<Control>("VideoSlider"), w.FindControl<Control>("TxtTotalTime"), w.FindControl<Control>("TrimBar"),
+                    w.FindControl<Control>("Timeline"), w.FindControl<Control>("TxtTotalTime"),
                 });
                 total += await FlickerProbe.RunAsync(w, "відеоредактор (відтворення)", shots, moving);
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                     w.FindControl<Button>("BtnPlayPause")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)));
 
+                // З вирізками: видно рядок «Вирізано» з кнопками «Переглянути» / «Застосувати»
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
-                    w.FindControl<Avalonia.Controls.Primitives.ToggleButton>("BtnTrimMode")!.IsChecked = true);
+                {
+                    w.SelfTestSelect(20, 30);
+                    w.FindControl<Button>("BtnCutSelection")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                });
                 await System.Threading.Tasks.Task.Delay(600);
-                total += await FlickerProbe.RunAsync(w, "обрізка", shots);
+                total += await FlickerProbe.RunAsync(w, "вирізки", shots);
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => w.DiscardCuts());
 
                 EditorWindow? ed = null;
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>

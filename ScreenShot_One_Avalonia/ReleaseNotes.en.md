@@ -1,6 +1,8 @@
-• Smart redact now works on Mac too (before, it always said nothing was found there).
+• Video editor: cut several fragments at once and apply them all with one button. A single timeline with the selection, cut pieces and the current frame; “Trim edges”, “Undo” (Ctrl+Z), preview of the result without the cut parts.
+• Video editor: clearer buttons and labels, “Done” instead of separate “Save” and “Apply”; keys I/O set start and end, Delete cuts, Space plays/pauses.
 
 Changes in previous versions:
+• 3.4.1: smart redact on Mac.
 • 3.4.0: smart redaction of sensitive data, Ukrainian OCR on Windows, mouse clicks and audio in videos, multi-monitor fix.
 • 3.3.1: more reliable hotkeys (admin windows, with Settings open, after VMs), app icon in window title bars.
 • 3.3.0: new name — Shot One.

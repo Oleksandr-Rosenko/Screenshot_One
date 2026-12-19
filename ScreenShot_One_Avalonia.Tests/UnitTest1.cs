@@ -172,9 +172,9 @@ namespace ScreenShot_One_Avalonia.Tests
             string xaml = File.ReadAllText(axamlPath);
             Assert.Contains("Name=\"BtnBackToHistory\"", xaml);
             Assert.Contains("Name=\"TxtVideoTitle\"", xaml);
-            Assert.Contains("Name=\"TrimBar\"", xaml); // 3.0.0: смуга обрізки замість маски на шкалі
-            Assert.Contains("Name=\"TrimPanel\"", xaml);
-            Assert.Contains("Name=\"BtnPreviewTrim\"", xaml);
+            Assert.Contains("Name=\"Timeline\"", xaml); // 3.5.0: одна шкала з вирізками замість двох
+            Assert.Contains("Name=\"CutsPanel\"", xaml);
+            Assert.Contains("Name=\"BtnPreviewCuts\"", xaml);
             Assert.Contains("Name=\"BtnRewind5\"", xaml);
             Assert.Contains("Name=\"BtnForward5\"", xaml);
         }
@@ -612,22 +612,23 @@ namespace ScreenShot_One_Avalonia.Tests
         public void VideoEditor_CutoutModeAndFilterComplex_Implemented()
         {
             string axaml = File.ReadAllText(GetSourceFilePath("VideoEditorWindow.axaml"));
-            Assert.Contains("BtnTrimModeKeep", axaml);
-            Assert.Contains("BtnTrimModeCut", axaml);
-            Assert.Contains("TxtTrimHeader", axaml);
-            // 3.0.0: смуга з ручками і «Початок тут» / «Кінець тут» замість маски на шкалі
-            Assert.Contains("local:TrimRangeBar", axaml);
+            // 3.5.0: одна шкала, кілька вирізок за раз, «Обрізати краї», «Застосувати» біля списку вирізаного
+            Assert.Contains("local:CutTimeline", axaml);
+            Assert.Contains("BtnCutSelection", axaml);
+            Assert.Contains("BtnTrimEdges", axaml);
+            Assert.Contains("BtnApplyCuts", axaml);
+            Assert.Contains("BtnUndoCut", axaml);
             Assert.Contains("BtnSetStartHere", axaml);
             Assert.Contains("BtnSetEndHere", axaml);
+            Assert.Contains("BtnDone", axaml);
 
             string cs = File.ReadAllText(GetSourceFilePath("VideoEditorWindow.axaml.cs"));
-            Assert.Contains("_isCutoutMode", cs);
-            Assert.Contains("SetTrimMode", cs);
-            Assert.Contains("BtnTrimModeKeep_Click", cs);
-            Assert.Contains("BtnTrimModeCut_Click", cs);
-            Assert.Contains("filter_complex", cs);
-            Assert.Contains("concat=n=2:v=1", cs);
+            Assert.Contains("VideoCutPlan.BuildFfmpegArgs", cs);
+            Assert.Contains("ResolvePendingCutsAsync", cs);
             Assert.Contains("Audio:", cs);
+            string plan = File.ReadAllText(GetSourceFilePath("VideoCutPlan.cs"));
+            Assert.Contains("filter_complex", plan);
+            Assert.Contains("concat=n=", plan);
         }
 
         [Fact]
