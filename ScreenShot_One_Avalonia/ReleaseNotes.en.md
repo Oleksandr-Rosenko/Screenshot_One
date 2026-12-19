@@ -1,9 +1,7 @@
-• Smart auto-blur for sensitive data in the editor: one-click “Auto-blur sensitive data” finds and blurs emails, card numbers, IBANs, phone numbers, tokens and passwords (undoable with Ctrl+Z).
-• Windows OCR: new Settings section showing installed language packs, prioritizing Ukrainian when selected, plus a button to install the Ukrainian OCR pack.
-• Video recording: system audio is off by default (choice is remembered), and mouse click highlights are clearer and more reliable on Windows.
-• Multi-monitor: fixed detecting the screen under the cursor across mixed DPI scaling so capture always opens on the right monitor.
+• Smart redact now works on Mac too (before, it always said nothing was found there).
 
 Changes in previous versions:
+• 3.4.0: smart redaction of sensitive data, Ukrainian OCR on Windows, mouse clicks and audio in videos, multi-monitor fix.
 • 3.3.1: more reliable hotkeys (admin windows, with Settings open, after VMs), app icon in window title bars.
 • 3.3.0: new name — Shot One.
 • 3.2.2: more accurate auto tags (by the window under the selection), tags from text, new history header.

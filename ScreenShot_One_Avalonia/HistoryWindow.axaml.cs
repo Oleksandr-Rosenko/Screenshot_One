@@ -111,7 +111,7 @@ namespace ScreenShot_One_Avalonia
                 int h = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
                 return (w, h);
             }
-            catch { return null; }
+            catch (Exception ex) { AppLog.Warn(ex); return null; } // файл зник чи зайнятий — без розміру на картці
         }
 
         /// <summary>Без відкриття файлу (швидко навіть для сотень записів); розміри PNG дочитуються разом із мініатюрою.</summary>

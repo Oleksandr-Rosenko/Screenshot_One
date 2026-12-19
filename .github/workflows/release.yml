@@ -220,6 +220,8 @@ jobs:
           grep -aq "SelfTest\] запис.*панель у відео: False" "$LOG" || exit 1
           grep -aq "SelfTest\] виключення вікон.*True" "$LOG" || exit 1
           grep -aq "SelfTest\] пошук в історії.*True" "$LOG" || exit 1
+          grep -a "SelfTest\] замилювання\|Самоперевірка замилювання" "$LOG" || true
+          grep -aq "SelfTest\] замилювання.*True" "$LOG" || exit 1
 
       - name: Upload macOS archives
         if: steps.assets.outputs.skip == 'false'

@@ -20,7 +20,9 @@
   - `Program.cs` — точка входу, Velopack-хук, глобальні обробники помилок.
   - `App.axaml.cs` — трей-меню, гарячі клавіші, `ShowSingle<T>()` (показ вікна в одному екземплярі), фонова перевірка оновлень (`AutoUpdateLoopAsync`, з 3.0.2: через 20 с після старту й далі кожні 4 год; без мережі — повтор за 15 хв; під час запису/виділення — відкладає; при `SO_SELFTEST_*` вимкнена).
   - `MainWindow` — оверлей виділення зони для скріншота. З 2.10.0 — знімок вікна: при «заморожуванні» `WindowLocator.GetWindows()` (Windows — EnumWindows + DWM extended frame bounds, без cloaked/без заголовка/своїх; Mac — CGWindowListCopyWindowInfo, layer 0), наведення підсвічує вікно (`HighlightWindowAt`), клік без перетягування знімає його. Підказка `WindowHint` вгорі.
-  - `EditorWindow` — редактор скріншотів (~1900 рядків code-behind): фігури (`ShapeType`), undo/redo, обрізка, вставка, копіювання, завантаження.
+  - `EditorWindow` — редактор скріншотів: фігури (`ShapeType`), undo/redo, обрізка, вставка, копіювання, завантаження. З 3.4.0 інструменти малювання винесені в `ShapeTools.cs` (`IShapeTool` + `ShapeToolContext`: `StampTool`, `RectangleTool`, `EllipseTool`, `LineTool`, `ArrowTool`, `ConnectorTool`, `FreehandTool`, `RegionEffectTool`).
+  - Розумне замилювання (3.4.0): `BtnSmartRedact` у групі «Приховати» → `OcrService.RecognizeWordsAsync` (слова з прямокутниками в пікселях: Windows — `Windows.Media.Ocr`, Mac з 3.4.1 — `ocr-helper --words <PNG>`, рядки «x\ty\tw\th\tслово», початок угорі ліворуч, `OcrService.ParseMacWords`) → `SmartRedactor.FindSensitiveRegions` (пошта, картки 16 цифр і 4×4, IBAN, телефони, токени, значення після «пароль/token/cvv») → блоки розмиття одним `BatchAddShapesAction` (Ctrl+Z). Самоперевірка разом із HISTORY: «[SelfTest] замилювання: … пошта True, картка True — True» (CI обох ОС і реліз Mac).
+  - Розділ «Розпізнавання тексту (Windows OCR)» у налаштуваннях (3.4.0, лише Windows): встановлені мови OCR, кнопка встановлення пакета `Language.OCR~~~uk-UA~0.0.1.0` (PowerShell з UAC) і «Мови Windows»; при мові програми uk пріоритет — рушій uk-UA.
   - `HistoryWindow` + `HistoryManager` — історія. Файли `{id}_original.png`, `{id}_flattened.png`, `{id}_meta.json`; ліміт 500; ID `yyyyMMdd_HHmmss_fff`.
     Центрування галереї — відступами панелі від реального місця, яке дає шаблон списку (`GallerySpace`), а не від фіксованої ширини.
     Вікно історії показує сторінки по 40 (`PageSize`, `AppendPage` при прокрутці), мініатюри декодуються паралельно (`Bitmap.DecodeToWidth`).
@@ -43,7 +45,7 @@
   - `PinnedImageWindow` (2.10.0) — «стікер» поверх усіх вікон: `PinnedImageWindow.Pin(bitmap)` (копія через `BitmapPixels.Crop`), з редактора (`BtnPin`) і мініатюри. Перетягування, коліщатко — масштаб, Ctrl/Cmd+коліщатко — прозорість, Esc/подвійний клік — закрити.
   - `FrameStyle` (2.10.0) — фон і рамка в редакторі. З 3.0.1 фон вмикається лише для поточного скріншота (`EditorWindow._frameEnabled`, кожен новий знімок — без фону); `AppSettings.Frame*` пам'ятають лише вигляд (колір, відступ, кути, тінь), `FrameEnabled` не використовується; попап `FramePopup`, перегляд — обгортки `FrameOuter`/`FrameCard`/`FrameClip` навколо полотна. **Експорт** (`CreateRenderedBitmap`: копія, файл, історія, хмара, стікер) накладає рамку через `FrameStyle.Apply`; **обрізка, розмиття, OCR** беруть чисте полотно `CreateCanvasBitmap`.
   - `CaptureRouter` — куди йде знімок: редактор або `QuickAccessWindow` (плаваюча мініатюра; налаштування `AfterCapture`).
-  - `ImageExport` — збереження PNG/JPG, папка (`SaveFolder`, за замовчуванням «Зображення/Screenshot One»), автозбереження, тимчасові файли для перетягування.
+  - `ImageExport` — збереження PNG/JPG, папка (`SaveFolder`, за замовчуванням «Зображення/Shot One», стара «Зображення/Screenshot One» лишається, якщо вже є), автозбереження, тимчасові файли для перетягування.
   - `ClipboardHelper` — копіювання зображення (Windows — WinForms у STA-потоці) і тексту.
   - `OcrService` + `OcrFlow` + `ToastWindow` — OCR: Windows `Windows.Media.Ocr`; Mac — Swift-утиліта `MacHelpers/ocr.swift` → `Contents/MacOS/ocr-helper` (збирає `Build-MacApp.ps1`, CI перевіряє `--selftest`). `MainWindow(ocrMode: true)` — оверлей виділення для OCR.
   - Відео: `IVideoRecorderService` має `PauseAsync/ResumeAsync` і мікрофон. Mac — пауза сегментами + `ffmpeg concat`. З 3.0.0 на macOS 15+ запис через `capture-helper --record` (ScreenCaptureKit, `SCRecordingOutput`): `--exclude-pid` (вікна програми не потрапляють у відео — панель, рамка зони) + `--except-window` (показ клавіш; на Mac вікно клавіш створюється ДО старту запису), `--clicks/--mic/--audio` (системний звук). Якщо утиліта не стартувала — ffmpeg avfoundation до кінця сесії (там панель видно: `NSWindowSharingNone` ffmpeg ігнорує, перевірено в CI).
@@ -148,7 +150,7 @@ CI (`.github/workflows/ci.yml`) — збірка й тести на Windows і �
 
 ## Заплановані покращення (беклог)
 
-1. Розбити `EditorWindow.axaml.cs` на окремі класи: інструменти малювання (`IShapeTool`), undo/redo, обрізка, буфер обміну, завантаження. Або перейти на MVVM.
+1. Розбити `EditorWindow.axaml.cs` на окремі класи: ~~інструменти малювання (`IShapeTool`)~~ (3.4.0), далі undo/redo, обрізка, буфер обміну, завантаження. Або перейти на MVVM.
 2. Замінити решту тестів «код містить рядок» у `UnitTest1.cs` на тести поведінки (`BehaviorTests.cs`).
 3. Історія займає багато місця: два PNG на скріншот + Base64 вставок у JSON. Варіанти: зберігати оригінал і фігури, а підсумкову картинку рендерити за потреби; вставки тримати окремими файлами.
 4. Відеоредактор: ~20 «магічних» `Task.Delay` маскують гонки VLC — замінити на події `MediaPlayer` (Playing, LengthChanged, EndReached). Робити обережно, з ручною перевіркою.
@@ -172,6 +174,8 @@ CI (`.github/workflows/ci.yml`) — збірка й тести на Windows і �
 
 ## Історія ключових змін
 
+- 3.4.1 — розумне замилювання на Mac (Vision: `ocr-helper --words`; раніше `RecognizeWordsAsync` повертав порожньо — завжди «нічого не знайдено»), самоперевірка замилювання в CI; прибрано два порожні `catch { }`.
+- 3.4.0 (автор) — розумне замилювання, Windows OCR з українською й розділ мовних пакетів, системний звук у записі вимкнений за замовчуванням і запам'ятовуються звук/кліки (`AppSettings.RecordSystemAudio`, `ShowMouseClicks`), помітніша підсвітка кліків (ScreenRecorderLib `MouseDetectionMode.Hook`), екран під курсором через `MonitorFromPoint` + `SetWindowPos` оверлея (різний DPI моніторів), `IShapeTool`.
 - 3.3.1 — гарячі клавіші вимикаються лише поки фокус у полі комбінації в налаштуваннях (раніше — весь час, поки вікно налаштувань відкрите: PrintScreen «не працював»); Windows: запасна RegisterHotKey (UIPI не пускає low-level hook у вікна адміністратора; дубль відсікається 400 мс), hook перевстановлюється при зміні активного вікна (VM ставлять свій hook першим) і раз на хвилину (Windows тихо знімає hook після тайм-ауту); самоперевірка в KEYS: «[SelfTest] гарячі клавіші: hook → hook, без hook → RegisterHotKey — True»; іконка в заголовку всіх `SukiWindow` (стиль `LogoContent` в `App.axaml`).
 - 3.3.0 — програма називається «Shot One» (лише назва для людей); кнопка «Підтримати проєкт» (`Donate`: банка Monobank українською, міжнародний сервіс іншими мовами; прихована, поки `Donate.UkrainianUrl`/`InternationalUrl` порожні).
 - 3.2.2 — програма для тегів — за вікном під виділенням (не активне; раніше браузер отримував «#claude»), старі записи — теги лише з тексту; теги «таблиці» й сервіс за адресою сайту з тексту; шапка історії: вкладки по центру, пошук на всю ширину.

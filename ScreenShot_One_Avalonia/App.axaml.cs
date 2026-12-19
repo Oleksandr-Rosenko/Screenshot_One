@@ -311,7 +311,10 @@ namespace ScreenShot_One_Avalonia
         private static async System.Threading.Tasks.Task FinishSelfTestsAsync()
         {
             if (Environment.GetEnvironmentVariable("SO_SELFTEST_HISTORY") == "1")
+            {
                 await RecordingSelfTest.RunHistorySearchAsync();
+                await RecordingSelfTest.RunSmartRedactAsync(); // 3.4.1: замилювання на обох ОС (Windows OCR / Vision)
+            }
             if (Environment.GetEnvironmentVariable("SO_SELFTEST_EXCLUDE") == "1")
                 await RecordingSelfTest.RunExclusionAsync();
             if (Environment.GetEnvironmentVariable("SO_SELFTEST_RECORD") == "1")

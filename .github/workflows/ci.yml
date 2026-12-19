@@ -76,7 +76,7 @@ jobs:
           Write-Host "----- app.log -----"
           if (Test-Path $log) { Get-Content $log -Tail 60 }
           Write-Host "----- діагностика -----"
-          if (Test-Path $log) { Select-String -Path $log -Pattern '\[Flicker\]|SelfTest\] (запис|мерехтіння|вирізання|виключення|пошук|гарячі)' | ForEach-Object { $_.Line } }
+          if (Test-Path $log) { Select-String -Path $log -Pattern '\[Flicker\]|SelfTest\] (запис|мерехтіння|вирізання|виключення|пошук|гарячі|замилювання)' | ForEach-Object { $_.Line } }
           if (-not $alive) { throw "App exited early (code $($p.ExitCode))" }
           if (-not (Select-String -Path $log -Pattern 'SelfTest\].*2,5.*True' -Quiet)) { throw "Tray panel self-test (left click) failed" }
           if (-not (Select-String -Path $log -Pattern 'SelfTest\].*→.*True' -Quiet)) { throw "Tray panel self-test (right click) failed" }
@@ -92,6 +92,7 @@ jobs:
           if (-not (Select-String -Path $log -Pattern 'SelfTest\] запис.*панель у відео: False' -Quiet)) { throw "Recording panel is visible in the video" }
           if (-not (Select-String -Path $log -Pattern 'SelfTest\] виключення вікон.*True' -Quiet)) { throw "Window exclusion from screenshots failed" }
           if (-not (Select-String -Path $log -Pattern 'SelfTest\] пошук в історії.*True' -Quiet)) { throw "History search self-test failed" }
+          if (-not (Select-String -Path $log -Pattern 'SelfTest\] замилювання.*True' -Quiet)) { throw "Smart redact self-test failed" }
       - name: Upload self-test shots (Windows)
         if: always()
         uses: actions/upload-artifact@v4
@@ -242,6 +243,8 @@ jobs:
           grep -aq "SelfTest\] запис.*панель у відео: False" "$LOG" || exit 1
           grep -aq "SelfTest\] виключення вікон.*True" "$LOG" || exit 1
           grep -aq "SelfTest\] пошук в історії.*True" "$LOG" || exit 1
+          grep -a "SelfTest\] замилювання\|Самоперевірка замилювання" "$LOG" || true
+          grep -aq "SelfTest\] замилювання.*True" "$LOG" || exit 1
       - name: Upload self-test shots (macOS)
         if: always()
         uses: actions/upload-artifact@v4

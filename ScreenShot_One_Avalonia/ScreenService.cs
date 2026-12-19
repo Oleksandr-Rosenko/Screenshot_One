@@ -50,7 +50,7 @@ namespace ScreenShot_One_Avalonia
         public static IntPtr GetMonitorHandleFromPoint(PixelPoint point)
         {
             try { return MonitorFromPoint(new Win32Point { X = point.X, Y = point.Y }, MONITOR_DEFAULTTONEAREST); }
-            catch { return IntPtr.Zero; }
+            catch (Exception ex) { AppLog.Warn(ex); return IntPtr.Zero; } // далі — запасний пошук екрана
         }
 
         /// <summary>

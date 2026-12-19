@@ -92,6 +92,39 @@ namespace ScreenShot_One_Avalonia
         /// Пошук в історії (SO_SELFTEST_HISTORY=1): картинка з текстом → історія → фонове розпізнавання → пошук
         /// за словом із картинки, за програмою й за тегом.
         /// </summary>
+        /// <summary>
+        /// Розумне замилювання (3.4.1, разом із SO_SELFTEST_HISTORY): картинка з поштою й номером картки →
+        /// слова з координатами (Windows OCR або Vision через ocr-helper --words) → SmartRedactor має знайти обидва місця.
+        /// </summary>
+        public static async Task RunSmartRedactAsync()
+        {
+            try
+            {
+                Bitmap? bmp = null;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    var rtb = new RenderTargetBitmap(new PixelSize(1000, 300));
+                    using (var dc = rtb.CreateDrawingContext())
+                    {
+                        dc.FillRectangle(Avalonia.Media.Brushes.White, new Rect(0, 0, 1000, 300));
+                        void Line(string text, double y) => dc.DrawText(new Avalonia.Media.FormattedText(text, System.Globalization.CultureInfo.InvariantCulture,
+                            Avalonia.Media.FlowDirection.LeftToRight, new Avalonia.Media.Typeface("Inter"), 44, Avalonia.Media.Brushes.Black), new Point(30, y));
+                        Line("Email: test.user@example.com", 50);
+                        Line("Card 4149 4991 1234 5678", 180);
+                    }
+                    bmp = BitmapPixels.Crop(rtb, new PixelRect(0, 0, 1000, 300));
+                    rtb.Dispose();
+                });
+                var words = await OcrService.RecognizeWordsAsync(bmp!);
+                var regions = SmartRedactor.FindSensitiveRegions(words);
+                bmp!.Dispose();
+                bool email = regions.Any(r => r.Center.Y < 150 && r.Center.X > 200);   // пошта — у верхньому рядку, після «Email:»
+                bool card = regions.Any(r => r.Center.Y > 150 && r.Width > 200);      // картка — у нижньому, чотири групи разом
+                AppLog.Write($"[SelfTest] замилювання: слів {words.Count}, областей {regions.Count}, пошта {email}, картка {card} — {email && card}");
+            }
+            catch (Exception ex) { AppLog.Error(ex, "Самоперевірка замилювання"); }
+        }
+
         public static async Task RunHistorySearchAsync()
         {
             string? path = null;

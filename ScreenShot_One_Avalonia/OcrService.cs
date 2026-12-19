@@ -42,7 +42,11 @@ namespace ScreenShot_One_Avalonia
             if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))
                 return RecognizeWindowsWordsAsync(bitmap);
 #endif
-            return Task.FromResult<IReadOnlyList<OcrWordBox>>(Array.Empty<OcrWordBox>());
+            // macOS (3.4.1): Vision через ocr-helper --words. Раніше тут був порожній список — і кнопка
+            // «Приховати чутливі дані» на Mac завжди казала «нічого не знайдено»
+            if (OperatingSystem.IsMacOS())
+                return RecognizeMacWordsAsync(bitmap);
+            throw new OcrUnavailableException(Loc.T("Ocr_Unsupported"));
         }
 
         /// <summary>Список встановлених мов Windows OCR (порожній на інших ОС).</summary>
@@ -253,7 +257,30 @@ namespace ScreenShot_One_Avalonia
             return candidates.FirstOrDefault(File.Exists);
         }
 
-        private static async Task<string> RecognizeMacAsync(Bitmap bitmap)
+        private static async Task<string> RecognizeMacAsync(Bitmap bitmap) =>
+            CleanUp(await RunMacHelperAsync(bitmap, words: false).ConfigureAwait(false));
+
+        private static async Task<IReadOnlyList<OcrWordBox>> RecognizeMacWordsAsync(Bitmap bitmap) =>
+            ParseMacWords(await RunMacHelperAsync(bitmap, words: true).ConfigureAwait(false));
+
+        /// <summary>Рядки «x\ty\tw\th\tслово» від ocr-helper --words → слова з прямокутниками (публічний для тестів).</summary>
+        public static IReadOnlyList<OcrWordBox> ParseMacWords(string output)
+        {
+            var result = new List<OcrWordBox>();
+            foreach (var line in output.Split('\n'))
+            {
+                var parts = line.TrimEnd('\r').Split('\t', 5);
+                if (parts.Length < 5 || parts[4].Trim().Length == 0) continue;
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                var ns = System.Globalization.NumberStyles.Float;
+                if (double.TryParse(parts[0], ns, ci, out double x) && double.TryParse(parts[1], ns, ci, out double y)
+                    && double.TryParse(parts[2], ns, ci, out double w) && double.TryParse(parts[3], ns, ci, out double h))
+                    result.Add(new OcrWordBox(parts[4].Trim(), new Rect(x, y, w, h)));
+            }
+            return result;
+        }
+
+        private static async Task<string> RunMacHelperAsync(Bitmap bitmap, bool words)
         {
             string? helper = FindMacHelper();
             if (helper == null)
@@ -273,6 +300,7 @@ namespace ScreenShot_One_Avalonia
                     CreateNoWindow = true,
                     StandardOutputEncoding = System.Text.Encoding.UTF8
                 };
+                if (words) psi.ArgumentList.Add("--words");
                 psi.ArgumentList.Add(tempPath);
 
                 using var proc = Process.Start(psi) ?? throw new OcrUnavailableException(Loc.T("Ocr_HelperStartFailed"));
@@ -284,7 +312,7 @@ namespace ScreenShot_One_Avalonia
                 if (proc.ExitCode != 0)
                     throw new InvalidOperationException($"ocr-helper exited with code {proc.ExitCode}: {await stderr.ConfigureAwait(false)}");
 
-                return CleanUp(await stdout.ConfigureAwait(false));
+                return await stdout.ConfigureAwait(false);
             }
             finally
             {
