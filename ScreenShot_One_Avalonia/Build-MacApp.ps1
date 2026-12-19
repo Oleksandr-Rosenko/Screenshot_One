@@ -71,7 +71,14 @@ function Sign-Bundle([string]$bundleDir, [string]$identity) {
     Write-Host "Signing $($files.Count) nested files"
     foreach ($f in $files) {
         $out = codesign --force --timestamp=none --sign $identity $f.FullName 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "codesign failed for $($f.FullName): $out" }
+        if ($LASTEXITCODE -ne 0) {
+            # Заміна чужого підпису (.NET-бібліотеки) інколи падає на раннері зі збитим годинником
+            # («timestamps differ … check your system clock») — знімаємо старий підпис і підписуємо ще раз
+            Write-Host "codesign retry for $($f.Name): $out"
+            codesign --remove-signature $f.FullName 2>&1 | Out-Null
+            $out = codesign --force --timestamp=none --sign $identity $f.FullName 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "codesign failed for $($f.FullName): $out" }
+        }
     }
     # Головний виконуваний файл підписується разом із бандлом
     $out = codesign --force --timestamp=none --sign $identity $bundleDir 2>&1
