@@ -281,8 +281,8 @@ namespace ScreenShot_One_Avalonia
                 {
                     var (pt, before) = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        w!.SelfTestSelect(10 + i * 20, 15 + i * 20); // щоразу новий фрагмент — кожен клік додає вирізку
-                        var b = w!.FindControl<Button>("BtnCutSelection")!;
+                        w!.SelfTestSelect(10 + i * 20, 15 + i * 20); // щоразу новий фрагмент (режим вирізання) — кожен клік додає вирізку
+                        var b = w!.FindControl<Button>("BtnConfirmMode")!; // у режимі вирізання — «Вирізати»
                         if (placement is { } p) ToolTip.SetPlacement(b, p); else b.ClearValue(ToolTip.PlacementProperty);
                         var c = b.TranslatePoint(new Point(b.Bounds.Width / 2, b.Bounds.Height / 2), w!) ?? default;
                         return (w!.PointToScreen(c), w!.CutCount);
@@ -334,6 +334,14 @@ namespace ScreenShot_One_Avalonia
             try
             {
                 double before = await VideoDurationAsync(videoPath);
+                // 3.5.2: натиснули «Вирізати фрагмент» без виділення — має ввімкнутись режим, а фрагмент з'явитись на шкалі
+                bool entersMode = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    w.FindControl<Button>("BtnCutSelection")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    bool ok = w.InCutModeWithSelection && w.FindControl<Button>("BtnConfirmMode")!.IsEffectivelyVisible;
+                    w.FindControl<Button>("BtnExitMode")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    return ok && !w.InCutModeWithSelection;
+                });
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     foreach (var (s0, e0) in new[] { (30.0, 60.0), (70.0, 80.0) })
@@ -356,8 +364,8 @@ namespace ScreenShot_One_Avalonia
                 await System.Threading.Tasks.Task.Delay(500);
                 double after = await VideoDurationAsync(videoPath);
                 double expected = before * 0.6;
-                bool ok = before > 0 && cuts == 2 && Math.Abs(after - expected) < 0.5;
-                AppLog.Write($"[SelfTest] вирізання з середини: вирізок {cuts}, «{summary}»; було {before:0.00} с, стало {after:0.00} с (очікується ~{expected:0.00}) — {ok}");
+                bool ok = before > 0 && entersMode && cuts == 2 && Math.Abs(after - expected) < 0.5;
+                AppLog.Write($"[SelfTest] вирізання з середини: кнопка вмикає режим {entersMode}, вирізок {cuts}, «{summary}»; було {before:0.00} с, стало {after:0.00} с (очікується ~{expected:0.00}) — {ok}");
             }
             catch (Exception ex) { AppLog.Error(ex, "Самоперевірка вирізання"); }
         }

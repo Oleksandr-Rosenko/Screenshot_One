@@ -1,6 +1,7 @@
-• Faster, smoother video editor: the timeline redraws more lightly, dragging handles no longer makes the video jerk, and “Apply” shows its progress.
+• Video editor: “Cut fragment” and “Trim edges” now enter a mode — a fragment appears on the timeline right away; adjust it with the handles and confirm. You can also just drag across the timeline. A hint explains what to do.
 
 Changes in previous versions:
+• 3.5.1: faster, smoother video editor.
 • 3.5.0: video editor — several cuts at once, a single timeline, “Trim edges”, “Apply” and “Done”.
 • 3.4.1: smart redact on Mac.
 • 3.4.0: smart redaction of sensitive data, Ukrainian OCR on Windows, mouse clicks and audio in videos, multi-monitor fix.

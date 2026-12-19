@@ -79,6 +79,8 @@ namespace ScreenShot_One_Avalonia
                 // Перетягуєте ручку — видно кадр на межі
                 SeekTo(Math.Abs(start - _dragStartSnapshot.Start) > 0.5 ? start : end, keepPlaying: false);
                 _dragStartSnapshot = (start, end);
+                // Потягнули по шкалі без режиму — це і є фрагмент для вирізання
+                if (_mode == CutTimelineMode.None) SetMode(CutTimelineMode.Cut);
             };
             Timeline.SeekRequested += ms => SeekTo(ms, keepPlaying: true);
             Timeline.ScrubStarted += () =>
@@ -233,10 +235,8 @@ namespace ScreenShot_One_Avalonia
             double total = Math.Max(0, _mediaPlayer?.Length ?? 0);
             _plan.Reset(total);
             Timeline.DurationMs = total;
-            Timeline.SelectionStartMs = 0;
-            Timeline.SelectionEndMs = total;
-            _dragStartSnapshot = (0, total);
             Timeline.PositionMs = 0;
+            SetMode(CutTimelineMode.None);
             TxtTotalTime.Text = "/ " + FormatTimeWithHundredths((long)total);
             TxtVideoDuration.Text = VideoCutPlan.Format(total)[..5];
         }
@@ -522,9 +522,73 @@ namespace ScreenShot_One_Avalonia
 
         // ---- Виділення й вирізки (3.5.0) ----
 
-        /// <summary>«Початок тут» / «Кінець тут»: межа виділення — на поточному кадрі.</summary>
+        // ---- Режими (3.5.2): кнопка вмикає режим — фрагмент з'являється на шкалі, його підлаштовують і підтверджують ----
+
+        private CutTimelineMode _mode = CutTimelineMode.None;
+
+        private void SetMode(CutTimelineMode mode)
+        {
+            _mode = mode;
+            Timeline.Mode = mode;
+            if (mode == CutTimelineMode.None)
+            {
+                Timeline.SelectionStartMs = 0;
+                Timeline.SelectionEndMs = 0;
+                _dragStartSnapshot = (0, 0);
+            }
+            IdleActions.IsVisible = mode == CutTimelineMode.None;
+            ConfirmActions.IsVisible = mode != CutTimelineMode.None;
+            if (mode != CutTimelineMode.None)
+            {
+                bool cut = mode == CutTimelineMode.Cut;
+                TxtConfirmMode.Text = Loc.T(cut ? "VEditor_ConfirmCut" : "VEditor_ConfirmTrim");
+                IconConfirmMode.Kind = cut ? Material.Icons.MaterialIconKind.ContentCut : Material.Icons.MaterialIconKind.Check;
+                BtnConfirmMode.Background = ThemeBrush(cut ? "DangerBrush" : "AccentBrush");
+            }
+            UpdateHint();
+        }
+
+        /// <summary>Увійти в режим: якщо фрагмента ще немає — ставимо його біля поточного кадру.</summary>
+        private void EnterMode(CutTimelineMode mode)
+        {
+            if (!_isVideoLoaded || _isApplying || Timeline.DurationMs <= 0) return;
+            double dur = Timeline.DurationMs;
+            if (!Timeline.HasSelection)
+            {
+                if (mode == CutTimelineMode.Cut)
+                {
+                    double len = Math.Clamp(dur * 0.1, 1000, 10000);
+                    double start = Math.Clamp(CurrentMs, 0, Math.Max(0, dur - len));
+                    Timeline.SelectionStartMs = start;
+                    Timeline.SelectionEndMs = Math.Min(dur, start + len);
+                }
+                else
+                {
+                    Timeline.SelectionStartMs = dur * 0.1;
+                    Timeline.SelectionEndMs = dur * 0.9;
+                }
+                _dragStartSnapshot = (Timeline.SelectionStartMs, Timeline.SelectionEndMs);
+            }
+            SetMode(mode);
+        }
+
+        private void UpdateHint()
+        {
+            string key = _mode switch
+            {
+                CutTimelineMode.Cut => "VEditor_HintCut",
+                CutTimelineMode.Trim => "VEditor_HintTrim",
+                _ => _plan.HasCuts ? "VEditor_HintMore" : "VEditor_HintStart",
+            };
+            TxtHint.Text = Loc.T(key);
+            IconHint.Foreground = ThemeBrush(_mode == CutTimelineMode.Cut ? "DangerBrush" : "AccentBrush");
+            HintPanel.BorderBrush = _mode == CutTimelineMode.None ? ThemeBrush("PanelBorderBrush") : ThemeBrush(_mode == CutTimelineMode.Cut ? "DangerBrush" : "AccentBrush");
+        }
+
+        /// <summary>«Початок тут» / «Кінець тут»: межа фрагмента — на поточному кадрі (без режиму — вмикає вирізання).</summary>
         private void BtnSetStartHere_Click(object? sender, RoutedEventArgs e)
         {
+            if (_mode == CutTimelineMode.None) EnterMode(CutTimelineMode.Cut);
             double t = CurrentMs;
             if (t >= Timeline.SelectionEndMs) Timeline.SelectionEndMs = Timeline.DurationMs;
             Timeline.SelectionStartMs = Math.Min(t, Timeline.DurationMs - VideoCutPlan.MinPieceMs);
@@ -532,42 +596,43 @@ namespace ScreenShot_One_Avalonia
 
         private void BtnSetEndHere_Click(object? sender, RoutedEventArgs e)
         {
+            if (_mode == CutTimelineMode.None) EnterMode(CutTimelineMode.Cut);
             double t = CurrentMs;
             if (t <= Timeline.SelectionStartMs) Timeline.SelectionStartMs = 0;
             Timeline.SelectionEndMs = Math.Max(t, VideoCutPlan.MinPieceMs);
         }
 
-        private bool SelectionIsWholeVideo =>
-            Timeline.SelectionStartMs <= VideoCutPlan.MinPieceMs && Timeline.SelectionEndMs >= Timeline.DurationMs - VideoCutPlan.MinPieceMs;
-
         private void BtnCutSelection_Click(object? sender, RoutedEventArgs e)
         {
-            if (!_isVideoLoaded || _isApplying) return;
-            if (SelectionIsWholeVideo) { ShowToast(Loc.T("VEditor_SelectFirst")); return; }
-            if (!_plan.AddCut(Timeline.SelectionStartMs, Timeline.SelectionEndMs)) { ShowToast(Loc.T("VEditor_CutTooMuch")); return; }
-            ResetSelection();
+            if (_mode == CutTimelineMode.Cut) ConfirmMode();
+            else EnterMode(CutTimelineMode.Cut);
         }
 
         private void BtnTrimEdges_Click(object? sender, RoutedEventArgs e)
         {
-            if (!_isVideoLoaded || _isApplying) return;
-            if (SelectionIsWholeVideo) { ShowToast(Loc.T("VEditor_SelectFirst")); return; }
-            if (!_plan.TrimEdges(Timeline.SelectionStartMs, Timeline.SelectionEndMs)) { ShowToast(Loc.T("VEditor_CutTooMuch")); return; }
-            ResetSelection();
+            if (_mode == CutTimelineMode.Trim) ConfirmMode();
+            else EnterMode(CutTimelineMode.Trim);
+        }
+
+        private void BtnConfirmMode_Click(object? sender, RoutedEventArgs e) => ConfirmMode();
+        private void BtnExitMode_Click(object? sender, RoutedEventArgs e) => SetMode(CutTimelineMode.None);
+
+        /// <summary>«Вирізати» / «Обрізати» в режимі: фрагмент — у чернетку, режим закривається.</summary>
+        private void ConfirmMode()
+        {
+            if (_mode == CutTimelineMode.None || _isApplying) return;
+            bool ok = _mode == CutTimelineMode.Cut
+                ? _plan.AddCut(Timeline.SelectionStartMs, Timeline.SelectionEndMs)
+                : _plan.TrimEdges(Timeline.SelectionStartMs, Timeline.SelectionEndMs);
+            if (!ok) { ShowToast(Loc.T("VEditor_CutTooMuch")); return; }
+            SetMode(CutTimelineMode.None);
         }
 
         private void BtnUndoCut_Click(object? sender, RoutedEventArgs e) => _plan.Undo();
 
-        /// <summary>Після вирізання — виділення знову на всю довжину (готове до наступного фрагмента).</summary>
-        private void ResetSelection()
-        {
-            Timeline.SelectionStartMs = 0;
-            Timeline.SelectionEndMs = Timeline.DurationMs;
-            _dragStartSnapshot = (0, Timeline.DurationMs);
-        }
-
         private void OnPlanChanged()
         {
+            UpdateHint();
             Timeline.Cuts = _plan.Cuts.ToList();
             BtnUndoCut.IsEnabled = _plan.CanUndo;
             CutsPanel.IsVisible = _plan.HasCuts;
@@ -633,8 +698,7 @@ namespace ScreenShot_One_Avalonia
 
             var kept = _plan.KeptSegments();
             double resultMs = Math.Max(1, _plan.ResultDurationMs);
-            TxtLoading.Text = Loc.T("VEditor_Cutting");
-            TxtLoading.IsVisible = true;
+            ShowProgress(Loc.T("VEditor_Cutting"));
             string directory = Path.GetDirectoryName(_sourceFile) ?? "";
             string outputPath = Path.Combine(directory, $"{Path.GetFileNameWithoutExtension(_sourceFile)}_cut_{DateTime.Now:HHmmssfff}{Path.GetExtension(_sourceFile)}");
 
@@ -680,7 +744,7 @@ namespace ScreenShot_One_Avalonia
                             int percent = (int)Math.Clamp(done.TotalMilliseconds / resultMs * 100, 0, 99);
                             if (percent == lastPercent) continue;
                             lastPercent = percent;
-                            Dispatcher.UIThread.Post(() => TxtLoading.Text = Loc.F("VEditor_CuttingProgress", percent));
+                            Dispatcher.UIThread.Post(() => ShowProgress(Loc.F("VEditor_CuttingProgress", percent)));
                         }
                         string err = await errTask;
                         if (process != null) await process.WaitForExitAsync();
@@ -725,8 +789,8 @@ namespace ScreenShot_One_Avalonia
             finally
             {
                 _isApplying = false;
-                TxtLoading.IsVisible = false;
                 SetBusy(false);
+                OnPlanChanged(); // підсумок замість відсотка
             }
         }
 
@@ -769,9 +833,19 @@ namespace ScreenShot_One_Avalonia
             _timer?.Start();
         }
 
+        /// <summary>
+        /// Відсоток «Застосувати» — у нижній панелі: поверх відео його не видно (VLC малює в окремому системному вікні,
+        /// яке перекриває все, що малює програма; так само ховалися й підказки-тости).
+        /// </summary>
+        private void ShowProgress(string text)
+        {
+            CutsPanel.IsVisible = true;
+            TxtResultSummary.Inlines = new InlineCollection { new Run(text) { FontWeight = FontWeight.Bold, Foreground = ThemeBrush("AccentBrush") } };
+        }
+
         private void SetBusy(bool busy)
         {
-            foreach (var b in new Control[] { BtnDone, BtnUpload, BtnGif, BtnApplyCuts, BtnCutSelection, BtnTrimEdges })
+            foreach (var b in new Control[] { BtnDone, BtnUpload, BtnGif, BtnApplyCuts, BtnPreviewCuts, BtnCutSelection, BtnTrimEdges, BtnConfirmMode, BtnSetStartHere, BtnSetEndHere })
                 b.IsEnabled = !busy;
             BtnUndoCut.IsEnabled = !busy && _plan.CanUndo;
         }
@@ -819,6 +893,8 @@ namespace ScreenShot_One_Avalonia
                 case Key.I when e.KeyModifiers == KeyModifiers.None: BtnSetStartHere_Click(this, new RoutedEventArgs()); break;
                 case Key.O when e.KeyModifiers == KeyModifiers.None: BtnSetEndHere_Click(this, new RoutedEventArgs()); break;
                 case Key.Delete or Key.Back when e.KeyModifiers == KeyModifiers.None: BtnCutSelection_Click(this, new RoutedEventArgs()); break;
+                case Key.Enter when _mode != CutTimelineMode.None: ConfirmMode(); break;
+                case Key.Escape when _mode != CutTimelineMode.None: SetMode(CutTimelineMode.None); break;
                 case Key.Left when e.KeyModifiers == KeyModifiers.None: BtnRewind5_Click(this, new RoutedEventArgs()); break;
                 case Key.Right when e.KeyModifiers == KeyModifiers.None: BtnForward5_Click(this, new RoutedEventArgs()); break;
                 case Key.Z when primary: _plan.Undo(); break;
@@ -834,14 +910,17 @@ namespace ScreenShot_One_Avalonia
         {
             Timeline.SelectionStartMs = Timeline.DurationMs * startPercent / 100.0;
             Timeline.SelectionEndMs = Timeline.DurationMs * endPercent / 100.0;
+            SetMode(CutTimelineMode.Cut);
         }
 
         internal int CutCount => _plan.Cuts.Count;
+        /// <summary>У режимі вирізання й фрагмент є на шкалі.</summary>
+        internal bool InCutModeWithSelection => _mode == CutTimelineMode.Cut && Timeline.HasSelection;
         internal string ResultSummaryText => string.Concat(TxtResultSummary.Inlines?.OfType<Run>().Select(r => r.Text) ?? Array.Empty<string>());
         internal bool IsApplying => _isApplying;
 
         /// <summary>Відкинути незастосовані вирізки (без питань).</summary>
-        internal void DiscardCuts() => _plan.Reset(_plan.DurationMs);
+        internal void DiscardCuts() { _plan.Reset(_plan.DurationMs); SetMode(CutTimelineMode.None); }
 
         private async void BtnUpload_Click(object? sender, RoutedEventArgs e)
         {

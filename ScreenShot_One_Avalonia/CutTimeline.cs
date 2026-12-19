@@ -12,10 +12,16 @@ namespace ScreenShot_One_Avalonia
     /// Шкала відеоредактора (3.5.0) — одна замість двох (раніше: повзунок відтворення + окрема смуга обрізки).
     /// Показує все відео, поточний кадр (лінія з кружечком), виділений фрагмент (рамка з ручками й часом)
     /// і вже вирізані шматки (червоне штрихування з ножицями). Час — у мілісекундах.
-    /// Клік/перетягування поза ручками — перемотка; ручки тягнуться мишею.
+    /// Клік поза ручками — перемотка; перетягування по шкалі — нове виділення (3.5.2); ручки тягнуться мишею.
     /// </summary>
+    /// <summary>Що означає виділення на шкалі: нічого (немає), «буде вирізано» чи «залишиться» (обрізати краї).</summary>
+    public enum CutTimelineMode { None, Cut, Trim }
+
     public class CutTimeline : Control
     {
+        public static readonly StyledProperty<CutTimelineMode> ModeProperty = AvaloniaProperty.Register<CutTimeline, CutTimelineMode>(nameof(Mode));
+        public CutTimelineMode Mode { get => GetValue(ModeProperty); set => SetValue(ModeProperty, value); }
+
         public static readonly StyledProperty<double> DurationMsProperty = AvaloniaProperty.Register<CutTimeline, double>(nameof(DurationMs));
         public static readonly StyledProperty<double> PositionMsProperty = AvaloniaProperty.Register<CutTimeline, double>(nameof(PositionMs));
         public static readonly StyledProperty<double> SelectionStartMsProperty = AvaloniaProperty.Register<CutTimeline, double>(nameof(SelectionStartMs));
@@ -41,8 +47,13 @@ namespace ScreenShot_One_Avalonia
         /// <summary>Почали/закінчили перетягування (шкали чи ручки) — редактор ставить відео на паузу й відновлює.</summary>
         public event Action? ScrubStarted, ScrubEnded;
 
-        private enum Drag { None, Start, End, Seek }
+        private enum Drag { None, Start, End, Seek, Create }
         private Drag _drag;
+        private double _pressX, _pressMs;
+        private const double CreateThreshold = 5;
+
+        /// <summary>Є виділення (не порожнє): ручки показуються й тягнуться.</summary>
+        public bool HasSelection => DurationMs > 0 && Math.Abs(SelectionEndMs - SelectionStartMs) >= 1;
 
         private const double Top = 12, TrackH = 34, HandleW = 14, HitSlop = 12, Pad = 8, TicksH = 16;
         // Лінивий: геометрію можна створити лише після запуску Avalonia (не в статичному ініціалізаторі)
@@ -51,7 +62,7 @@ namespace ScreenShot_One_Avalonia
 
         static CutTimeline()
         {
-            AffectsRender<CutTimeline>(DurationMsProperty, PositionMsProperty, SelectionStartMsProperty, SelectionEndMsProperty);
+            AffectsRender<CutTimeline>(DurationMsProperty, PositionMsProperty, SelectionStartMsProperty, SelectionEndMsProperty, ModeProperty);
         }
 
         // Лінивий кеш курсорів (не статичний ініціалізатор: курсор можна створити лише після запуску Avalonia)
@@ -84,8 +95,8 @@ namespace ScreenShot_One_Avalonia
 
         private sealed class Palette
         {
-            public readonly IBrush Accent, Danger, Panel, Ink, Muted, OnAccent, TrackFill, CutFill, SelFill;
-            public readonly IPen TrackPen, HatchPen, CutPen, EdgePen, GripPen;
+            public readonly IBrush Accent, Danger, Panel, Ink, Muted, OnAccent, TrackFill, CutFill, SelFill, CutSelFill, TrimOutside;
+            public readonly IPen TrackPen, HatchPen, CutPen, EdgePen, CutEdgePen, GripPen;
             public readonly Typeface Face = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold), Plain = new(FontFamily.Default);
 
             public Palette(CutTimeline c)
@@ -95,6 +106,7 @@ namespace ScreenShot_One_Avalonia
                 Accent = B("AccentBrush", "#2E8F6F"); Danger = B("DangerBrush", "#B8432F"); Panel = B("PanelBrush", "#FFFFFF");
                 Ink = B("ToolbarIconBrush", "#202020"); Muted = B("MutedTextBrush", "#808080"); OnAccent = B("OnAccentBrush", "#FFFFFF");
                 TrackFill = Alpha(Accent, 0.20); CutFill = Alpha(Danger, 0.16); SelFill = Alpha(Accent, 0.30);
+                CutSelFill = Alpha(Danger, 0.32); TrimOutside = Alpha(Danger, 0.22); CutEdgePen = new Pen(Danger, 2.5);
                 TrackPen = new Pen(B("PanelBorderBrush", "#808080"), 1); HatchPen = new Pen(Alpha(Danger, 0.55), 2);
                 CutPen = new Pen(Danger, 1.5); EdgePen = new Pen(Accent, 2.5); GripPen = new Pen(OnAccent, 1.5);
             }
@@ -167,13 +179,22 @@ namespace ScreenShot_One_Avalonia
             // Виділений фрагмент: заливка, рамка зверху й знизу, ручки
             double xs = X(Math.Min(SelectionStartMs, SelectionEndMs)), xe = X(Math.Max(SelectionStartMs, SelectionEndMs));
             bool hasSelection = DurationMs > 0 && xe - xs >= 1;
+            // Режим вирізання — виділене червоне (буде вирізано); «обрізати краї» — виділене зелене, решта затінена червоним
+            bool cutMode = Mode == CutTimelineMode.Cut;
+            IBrush selColor = cutMode ? p.Danger : p.Accent;
             if (hasSelection)
             {
-                ctx.DrawRectangle(p.SelFill, null, new Rect(xs, Top, xe - xs, TrackH));
-                ctx.DrawLine(p.EdgePen, new Point(xs, Top + 1), new Point(xe, Top + 1));
-                ctx.DrawLine(p.EdgePen, new Point(xs, Top + TrackH - 1), new Point(xe, Top + TrackH - 1));
-                DrawHandle(ctx, p, xs);
-                DrawHandle(ctx, p, xe);
+                if (Mode == CutTimelineMode.Trim)
+                {
+                    ctx.DrawRectangle(p.TrimOutside, null, new Rect(Left, Top, Math.Max(0, xs - Left), TrackH));
+                    ctx.DrawRectangle(p.TrimOutside, null, new Rect(xe, Top, Math.Max(0, Left + TrackWidth - xe), TrackH));
+                }
+                ctx.DrawRectangle(cutMode ? p.CutSelFill : p.SelFill, null, new Rect(xs, Top, xe - xs, TrackH));
+                var edge = cutMode ? p.CutEdgePen : p.EdgePen;
+                ctx.DrawLine(edge, new Point(xs, Top + 1), new Point(xe, Top + 1));
+                ctx.DrawLine(edge, new Point(xs, Top + TrackH - 1), new Point(xe, Top + TrackH - 1));
+                DrawHandle(ctx, p, xs, selColor);
+                DrawHandle(ctx, p, xe, selColor);
             }
 
             // Поточний кадр
@@ -191,7 +212,7 @@ namespace ScreenShot_One_Avalonia
                         CultureInfo.InvariantCulture, FlowDirection.LeftToRight, p.Face, 11, p.OnAccent);
                 }
                 double w = _labelText.Width + 14, lx = Math.Clamp((xs + xe - w) / 2, 0, Math.Max(0, Bounds.Width - w));
-                ctx.DrawRectangle(p.Accent, null, new Rect(lx, Top - 12, w, _labelText.Height + 2), 6, 6);
+                ctx.DrawRectangle(selColor, null, new Rect(lx, Top - 12, w, _labelText.Height + 2), 6, 6);
                 ctx.DrawText(_labelText, new Point(lx + 7, Top - 11));
             }
 
@@ -199,9 +220,9 @@ namespace ScreenShot_One_Avalonia
             foreach (var (text, at) in layer.Ticks) ctx.DrawText(text, at);
         }
 
-        private static void DrawHandle(DrawingContext ctx, Palette p, double x)
+        private static void DrawHandle(DrawingContext ctx, Palette p, double x, IBrush color)
         {
-            ctx.DrawRectangle(p.Accent, null, new Rect(x - HandleW / 2, Top - 4, HandleW, TrackH + 8), 5, 5);
+            ctx.DrawRectangle(color, null, new Rect(x - HandleW / 2, Top - 4, HandleW, TrackH + 8), 5, 5);
             ctx.DrawLine(p.GripPen, new Point(x - 1.5, Top + 10), new Point(x - 1.5, Top + TrackH - 10));
             ctx.DrawLine(p.GripPen, new Point(x + 1.5, Top + 10), new Point(x + 1.5, Top + TrackH - 10));
         }
@@ -223,12 +244,15 @@ namespace ScreenShot_One_Avalonia
             double xs = X(SelectionStartMs), xe = X(SelectionEndMs);
             double ds = Math.Abs(x - xs), de = Math.Abs(x - xe);
             ScrubStarted?.Invoke();
-            if (ds <= HitSlop || de <= HitSlop)
+            _pressX = x;
+            _pressMs = Ms(x);
+            if (HasSelection && (ds <= HitSlop || de <= HitSlop))
                 _drag = ds < de || (ds == de && x < xs) ? Drag.Start : Drag.End;
             else
             {
+                // Клік — перемотка; якщо потягнуть далі кількох пікселів — нове виділення
                 _drag = Drag.Seek;
-                SeekRequested?.Invoke(Ms(x));
+                SeekRequested?.Invoke(_pressMs);
             }
             e.Pointer.Capture(this);
             e.Handled = true;
@@ -240,14 +264,18 @@ namespace ScreenShot_One_Avalonia
             double x = e.GetPosition(this).X;
             if (_drag == Drag.None)
             {
-                bool nearHandle = Math.Abs(x - X(SelectionStartMs)) <= HitSlop || Math.Abs(x - X(SelectionEndMs)) <= HitSlop;
+                bool nearHandle = HasSelection && (Math.Abs(x - X(SelectionStartMs)) <= HitSlop || Math.Abs(x - X(SelectionEndMs)) <= HitSlop);
                 var want = nearHandle ? ResizeCursor : HandCursor;
                 if (!ReferenceEquals(Cursor, want)) Cursor = want;
                 return;
             }
             double ms = Ms(x);
+            if (_drag == Drag.Seek && Math.Abs(x - _pressX) > CreateThreshold) _drag = Drag.Create;
             switch (_drag)
             {
+                case Drag.Create:
+                    SelectionChanged?.Invoke(Math.Min(_pressMs, ms), Math.Max(_pressMs, ms));
+                    break;
                 case Drag.Start: SelectionChanged?.Invoke(Math.Min(ms, SelectionEndMs), SelectionEndMs); break;
                 case Drag.End: SelectionChanged?.Invoke(SelectionStartMs, Math.Max(ms, SelectionStartMs)); break;
                 case Drag.Seek: SeekRequested?.Invoke(ms); break;

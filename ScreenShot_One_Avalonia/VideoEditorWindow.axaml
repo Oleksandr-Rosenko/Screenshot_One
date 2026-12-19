@@ -117,18 +117,33 @@
 								</StackPanel>
 							</Button>
 							<Border Width="1" Height="26" Background="{DynamicResource PanelBorderBrush}" Margin="4,0"/>
-							<Button Name="BtnCutSelection" Classes="pill" BorderBrush="{DynamicResource DangerBrush}" BorderThickness="1.5" ToolTip.Tip="{DynamicResource VEditor_CutPieceTip}" Click="BtnCutSelection_Click">
-								<StackPanel Orientation="Horizontal" Spacing="7">
-									<material:MaterialIcon Kind="ContentCut" Foreground="{DynamicResource DangerBrush}"/>
-									<TextBlock Text="{DynamicResource VEditor_CutPiece}" Foreground="{DynamicResource DangerBrush}"/>
-								</StackPanel>
-							</Button>
-							<Button Name="BtnTrimEdges" Classes="pill" ToolTip.Tip="{DynamicResource VEditor_TrimEdgesTip}" Click="BtnTrimEdges_Click">
-								<StackPanel Orientation="Horizontal" Spacing="7">
-									<material:MaterialIcon Kind="ArrowCollapseHorizontal" Foreground="{DynamicResource AccentBrush}"/>
-									<TextBlock Text="{DynamicResource VEditor_TrimEdges}"/>
-								</StackPanel>
-							</Button>
+							<!-- Звичайний стан: увійти в режим (3.5.2 — кнопка вмикає режим, фрагмент з'являється на шкалі) -->
+							<StackPanel Name="IdleActions" Orientation="Horizontal" Spacing="8">
+								<Button Name="BtnCutSelection" Classes="pill" BorderBrush="{DynamicResource DangerBrush}" BorderThickness="1.5" ToolTip.Tip="{DynamicResource VEditor_CutPieceTip}" Click="BtnCutSelection_Click">
+									<StackPanel Orientation="Horizontal" Spacing="7">
+										<material:MaterialIcon Kind="ContentCut" Foreground="{DynamicResource DangerBrush}"/>
+										<TextBlock Text="{DynamicResource VEditor_CutPiece}" Foreground="{DynamicResource DangerBrush}"/>
+									</StackPanel>
+								</Button>
+								<Button Name="BtnTrimEdges" Classes="pill" ToolTip.Tip="{DynamicResource VEditor_TrimEdgesTip}" Click="BtnTrimEdges_Click">
+									<StackPanel Orientation="Horizontal" Spacing="7">
+										<material:MaterialIcon Kind="ArrowCollapseHorizontal" Foreground="{DynamicResource AccentBrush}"/>
+										<TextBlock Text="{DynamicResource VEditor_TrimEdges}"/>
+									</StackPanel>
+								</Button>
+							</StackPanel>
+							<!-- Режим: підтвердити або вийти -->
+							<StackPanel Name="ConfirmActions" Orientation="Horizontal" Spacing="8" IsVisible="False">
+								<Button Name="BtnConfirmMode" Classes="pill" BorderThickness="0" Padding="16,7" Click="BtnConfirmMode_Click">
+									<StackPanel Orientation="Horizontal" Spacing="7">
+										<material:MaterialIcon Name="IconConfirmMode" Kind="Check" Foreground="{DynamicResource OnAccentBrush}"/>
+										<TextBlock Name="TxtConfirmMode" FontWeight="Bold" Foreground="{DynamicResource OnAccentBrush}"/>
+									</StackPanel>
+								</Button>
+								<Button Name="BtnExitMode" Classes="pill" Padding="9,7" ToolTip.Tip="{DynamicResource VEditor_ExitModeTip}" Click="BtnExitMode_Click">
+									<material:MaterialIcon Kind="Close" Foreground="{DynamicResource ToolbarIconBrush}"/>
+								</Button>
+							</StackPanel>
 						</StackPanel>
 
 						<Button Grid.Column="2" Name="BtnUndoCut" Classes="pill" IsEnabled="False" VerticalAlignment="Center" ToolTip.Tip="{DynamicResource VEditor_UndoTip}" Click="BtnUndoCut_Click">
@@ -138,6 +153,14 @@
 							</StackPanel>
 						</Button>
 					</Grid>
+
+					<!-- Підказка: що робити зараз (як почати, як налаштувати фрагмент у режимі) -->
+					<Border Name="HintPanel" CornerRadius="10" Padding="12,7" BorderThickness="1" BorderBrush="{DynamicResource PanelBorderBrush}">
+						<StackPanel Orientation="Horizontal" Spacing="8">
+							<material:MaterialIcon Name="IconHint" Kind="LightbulbOnOutline" Width="16" Height="16" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+							<TextBlock Name="TxtHint" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+						</StackPanel>
+					</Border>
 
 					<!-- Вирізане (чернетка) і підтвердження: з'являється, коли є що застосувати -->
 					<Border Name="CutsPanel" IsVisible="False" Background="{DynamicResource AppBackgroundBrush}" CornerRadius="10" Padding="10,7">
@@ -178,7 +201,7 @@
 		</DockPanel>
 
 		<!-- Toast Notification -->
-		<Border Name="ToastNotification" Background="#CC000000" CornerRadius="10" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,200" Padding="25,14" IsVisible="False" IsHitTestVisible="False">
+		<Border Name="ToastNotification" Background="#CC000000" CornerRadius="10" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18" Padding="25,14" IsVisible="False" IsHitTestVisible="False">
 			<TextBlock Name="ToastText" Text="{DynamicResource VEditor_SavedBang}" Foreground="White" FontSize="16" FontWeight="SemiBold"/>
 		</Border>
 	</Grid>
