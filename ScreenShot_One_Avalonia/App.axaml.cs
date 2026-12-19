@@ -279,9 +279,12 @@ namespace ScreenShot_One_Avalonia
                 int ok = 0;
                 for (int i = 0; i < 3; i++)
                 {
+                    // Щоразу новий фрагмент (режим вирізання) — кожен клік додає вирізку. Кнопка «Вирізати» з'являється лише
+                    // в режимі — координати беремо після розкладки, а не в ту саму мить (інакше курсор цілився в нікуди)
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => w!.SelfTestSelect(10 + i * 20, 15 + i * 20));
+                    await System.Threading.Tasks.Task.Delay(300);
                     var (pt, before) = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        w!.SelfTestSelect(10 + i * 20, 15 + i * 20); // щоразу новий фрагмент (режим вирізання) — кожен клік додає вирізку
                         var b = w!.FindControl<Button>("BtnConfirmMode")!; // у режимі вирізання — «Вирізати»
                         if (placement is { } p) ToolTip.SetPlacement(b, p); else b.ClearValue(ToolTip.PlacementProperty);
                         var c = b.TranslatePoint(new Point(b.Bounds.Width / 2, b.Bounds.Height / 2), w!) ?? default;
